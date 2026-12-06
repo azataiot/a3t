@@ -708,3 +708,30 @@ fn doctor_warns_when_codex_may_write_the_whole_store() {
         "{doctor}"
     );
 }
+
+#[test]
+fn a_link_to_a_missing_folder_stops_every_write() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let rules = user_file(&s, ".codex/rules");
+    std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(s.root.join("dotfiles/missing"), &rules).unwrap();
+
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "--all", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(".codex/rules"), "{}", stderr(&out));
+    for path in [
+        ".claude/settings.json",
+        ".codex/config.toml",
+        ".codex/hooks.json",
+    ] {
+        assert!(
+            std::fs::symlink_metadata(user_file(&s, path)).is_err(),
+            "{path} was written"
+        );
+    }
+}

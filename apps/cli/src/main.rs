@@ -833,13 +833,15 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
             // leaves each agent as it was.
             let mut edits = hooks_install::Edits::default();
             let mut lines = Vec::new();
+            // The hooks go into the plan first, so they are written before
+            // the permission rules.
             for &agent in &agents {
+                lines.push(hooks_install::plan(&mut edits, agent, &user_home)?);
                 if permissions {
                     lines.push(permissions_install::plan(
                         &mut edits, &home, agent, &user_home,
                     )?);
                 }
-                lines.push(hooks_install::plan(&mut edits, agent, &user_home)?);
                 if link_rules {
                     rules::check_global(&home, agent, &user_home)?;
                 }

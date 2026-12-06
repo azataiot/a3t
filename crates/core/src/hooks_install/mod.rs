@@ -106,6 +106,17 @@ fn real_path(file: &Path) -> std::result::Result<PathBuf, String> {
     {
         return Err("the link points to a file that does not exist".into());
     }
+    // A link to a missing folder makes the write fail after other files
+    // changed, so it stops the install before the first write.
+    if let Some(folder) = file.ancestors().skip(1).find(|a| {
+        std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink())
+            && std::fs::metadata(a).is_err()
+    }) {
+        return Err(format!(
+            "{} is a link to a folder that does not exist",
+            folder.display()
+        ));
+    }
     Ok(crate::secrets::guard::resolve_with_ancestor(file).unwrap_or_else(|| file.to_path_buf()))
 }
 
@@ -166,35 +177,70 @@ impl Edits {
         real_path(path).is_ok_and(|real| self.files.iter().any(|p| p.real == real))
     }
 
-    /// Writes each file whose text changed, one time.
+    /// Writes each file whose text changed, one time, in the order the plan
+    /// first read them. The hook files come first in a plan, so a failure
+    /// partway leaves a guard without its grants, never grants without a
+    /// guard.
     pub fn write(self) -> Result<()> {
+        self.write_with(&|| {})
+    }
+
+    // `between` runs after each file is replaced, so a test can save a file
+    // in the middle of an install.
+    fn write_with(self, between: &dyn Fn()) -> Result<()> {
         let changed: Vec<&Planned> = self.files.iter().filter(|p| p.first != p.last).collect();
         // An agent can save its settings while the plan runs. That save must
         // not be lost, so a file that is no longer as the plan read it stops
         // every write.
         for planned in &changed {
-            let now = match std::fs::read_to_string(&planned.real) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(e) => {
-                    return Err(Error::new(format!(
-                        "cannot read {}: {e}",
-                        planned.name.display()
-                    )));
+            planned.unchanged()?;
+        }
+        // Every folder and every new text is ready before the first file is
+        // replaced, so a write error stops the install with nothing changed.
+        let mut staged = Vec::new();
+        for planned in &changed {
+            if let Some(parent) = planned.real.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+            }
+            staged.push(stage(&planned.real, &planned.last)?);
+        }
+        let mut written = Vec::new();
+        for (planned, staged) in changed.iter().zip(staged) {
+            // The check just before the rename makes the window small. It
+            // cannot close it: a save between the check and the rename is
+            // still replaced.
+            planned.unchanged().map_err(|e| {
+                if written.is_empty() {
+                    e
+                } else {
+                    Error::new(format!("{e}. Already written: {}", written.join(", ")))
                 }
-            };
-            if now != planned.first {
+            })?;
+            staged.publish()?;
+            written.push(planned.name.display().to_string());
+            between();
+        }
+        Ok(())
+    }
+}
+
+impl Planned {
+    fn unchanged(&self) -> Result<()> {
+        let now = match std::fs::read_to_string(&self.real) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
                 return Err(Error::new(format!(
-                    "{}: the file changed during the install, so nothing was written. Run the command again",
-                    planned.name.display()
+                    "cannot read {}: {e}",
+                    self.name.display()
                 )));
             }
-        }
-        for planned in changed {
-            if let Some(parent) = planned.real.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            replace(&planned.real, &planned.last)?;
+        };
+        if now != self.first {
+            return Err(Error::new(format!(
+                "{}: the file changed during the install, so it was not written. Run the command again",
+                self.name.display()
+            )));
         }
         Ok(())
     }
@@ -202,12 +248,12 @@ impl Edits {
 
 // The new text goes to a file that this call creates, with the mode of the
 // file it replaces: a settings file can hold tokens and be private.
-fn replace(real: &Path, text: &str) -> Result<()> {
+fn stage(real: &Path, text: &str) -> Result<crate::fs_util::Staged> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(real)
         .map(|m| m.permissions().mode() & 0o777)
         .unwrap_or(0o600);
-    crate::fs_util::write_atomic(real, text.as_bytes(), Some(mode), false)
+    crate::fs_util::stage(real, text.as_bytes(), Some(mode))
 }
 
 // What the installer would leave unchanged is what is installed. A marker
@@ -251,6 +297,40 @@ mod tests {
         let error = edits.write().unwrap_err().to_string();
         assert!(error.contains("changed"), "{error}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "model = \"b\"\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_during_the_install_is_kept_and_named() {
+        let dir = std::env::temp_dir().join(format!("a3t-edits-mid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("hooks.json");
+        let second = dir.join("config.toml");
+        std::fs::write(&first, "a\n").unwrap();
+        std::fs::write(&second, "b\n").unwrap();
+
+        let mut edits = Edits::default();
+        let add = |t: &str| {
+            Ok(if t.ends_with("x\n") {
+                t.to_string()
+            } else {
+                format!("{t}x\n")
+            })
+        };
+        edits.apply(&first, &add).unwrap();
+        edits.apply(&second, &add).unwrap();
+        let save = || {
+            if std::fs::read_to_string(&second).unwrap() == "b\n" {
+                std::fs::write(&second, "saved\n").unwrap();
+            }
+        };
+        let error = edits.write_with(&save).unwrap_err().to_string();
+        assert!(error.contains("config.toml: the file changed"), "{error}");
+        assert!(error.contains("Already written:"), "{error}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "a\nx\n");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "saved\n");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(left.len(), 2, "a staged file was left behind");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
