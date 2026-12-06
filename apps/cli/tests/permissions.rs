@@ -843,3 +843,46 @@ fn turned_off_hooks_stop_the_permissions_and_show_in_doctor() {
         );
     }
 }
+
+#[test]
+fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let profile = s.root.join("claude-work");
+    std::fs::create_dir_all(&profile).unwrap();
+    write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
+    let az = |args: &[&str]| {
+        s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, args)
+            .env("CLAUDE_CONFIG_DIR", &profile)
+            .output()
+            .unwrap()
+    };
+
+    assert_ok(&az(&[
+        "hooks",
+        "install",
+        "claude",
+        "--permissions",
+        "--rules",
+    ]));
+    let settings = json(&profile.join("settings.json"));
+    assert!(
+        list(&settings, "allow").contains(&"Bash(az *)".to_string()),
+        "{settings}"
+    );
+    assert_eq!(
+        std::fs::read_link(profile.join("CLAUDE.md")).unwrap(),
+        s.a3t_home("alpha").join("user/AGENTS.md")
+    );
+    assert!(
+        std::fs::symlink_metadata(user_file(&s, ".claude")).is_err(),
+        "the default profile was written"
+    );
+    let doctor = stdout(&az(&["doctor"]));
+    assert!(
+        doctor.contains("claude permissions: store, az, secrets"),
+        "{doctor}"
+    );
+    assert!(doctor.contains("claude hooks: "), "{doctor}");
+    assert!(!doctor.contains("claude hooks: none"), "{doctor}");
+}

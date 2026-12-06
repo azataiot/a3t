@@ -58,7 +58,7 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
 
-When `CODEX_HOME` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.codex`, as Codex does. `az memory` still uses `~/.codex/memories`.
+When `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude` or `~/.codex`, as the agent does. `az memory` and the skills folders still use the default folders.
 
 Two flags add more to the same run:
 

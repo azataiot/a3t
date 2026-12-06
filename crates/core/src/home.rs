@@ -256,12 +256,22 @@ pub fn user_home() -> Result<PathBuf> {
 /// The folder Codex reads its settings from: `CODEX_HOME` when it is set,
 /// as Codex itself does, else `~/.codex`.
 pub fn codex_home(user_home: &std::path::Path) -> PathBuf {
-    match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+    config_dir("CODEX_HOME", user_home, ".codex")
+}
+
+/// The folder Claude reads its settings from: `CLAUDE_CONFIG_DIR` when it is
+/// set, as Claude itself does, else `~/.claude`.
+pub fn claude_home(user_home: &std::path::Path) -> PathBuf {
+    config_dir("CLAUDE_CONFIG_DIR", user_home, ".claude")
+}
+
+fn config_dir(var: &str, user_home: &std::path::Path, default: &str) -> PathBuf {
+    match std::env::var_os(var).filter(|v| !v.is_empty()) {
         Some(dir) => {
             let dir = PathBuf::from(dir);
             std::path::absolute(&dir).unwrap_or(dir)
         }
-        None => user_home.join(".codex"),
+        None => user_home.join(default),
     }
 }
 

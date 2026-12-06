@@ -38,12 +38,13 @@ pub fn global_source(home: &Home) -> PathBuf {
 
 // Claude reads no AGENTS.md at the user level, so its link keeps its own name.
 pub fn global_target(agent: Agent, user_home: &Path) -> PathBuf {
-    if agent == Agent::Codex {
-        return crate::home::codex_home(user_home).join("AGENTS.md");
+    match agent {
+        Agent::Claude => return crate::home::claude_home(user_home).join("CLAUDE.md"),
+        Agent::Codex => return crate::home::codex_home(user_home).join("AGENTS.md"),
+        Agent::Agy | Agent::Grok => {}
     }
     user_home.join(match agent {
-        Agent::Claude => ".claude/CLAUDE.md",
-        Agent::Codex => unreachable!("handled above"),
+        Agent::Claude | Agent::Codex => unreachable!("handled above"),
         Agent::Agy => ".gemini/AGENTS.md",
         Agent::Grok => ".grok/AGENTS.md",
     })

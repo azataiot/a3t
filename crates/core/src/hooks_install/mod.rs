@@ -40,12 +40,13 @@ impl Agent {
     }
 
     pub fn file(self, user_home: &Path) -> PathBuf {
-        if self == Agent::Codex {
-            return crate::home::codex_home(user_home).join("hooks.json");
+        match self {
+            Agent::Claude => return crate::home::claude_home(user_home).join("settings.json"),
+            Agent::Codex => return crate::home::codex_home(user_home).join("hooks.json"),
+            Agent::Agy | Agent::Grok => {}
         }
         user_home.join(match self {
-            Agent::Claude => ".claude/settings.json",
-            Agent::Codex => unreachable!("handled above"),
+            Agent::Claude | Agent::Codex => unreachable!("handled above"),
             Agent::Agy => ".gemini/config/hooks.json",
             Agent::Grok => ".grok/config.toml",
         })
