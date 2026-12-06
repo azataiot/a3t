@@ -198,6 +198,7 @@ pub fn clone(remote: &str, dest: &Path) -> Result<()> {
     let out = git()
         .arg("clone")
         .arg("--quiet")
+        .arg("--")
         .arg(remote)
         .arg(dest)
         .output()
@@ -229,4 +230,26 @@ pub fn branch(dir: &Path) -> Result<String> {
 
 pub fn origin(dir: &Path) -> Option<String> {
     run(dir, &["remote", "get-url", "origin"]).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clone;
+
+    #[test]
+    fn clone_treats_leading_dash_remote_as_positional_not_option() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-git-clone-test-{}",
+            crate::fs_util::unique_tag()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("dest");
+        let remote = "--not-a-git-clone-option";
+        let err = clone(remote, &dest).unwrap_err().to_string();
+        assert!(
+            err.contains("does not exist") && !err.contains("unknown option"),
+            "git parsed leading-dash remote as an option: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

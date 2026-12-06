@@ -15,6 +15,7 @@ pub enum Layer {
 
 impl Layer {
     pub fn project(project: &str, env: Option<&str>) -> Result<Layer> {
+        crate::docs::check_part(project)?;
         let env = env.unwrap_or(BASE);
         check_env(env)?;
         Ok(Layer::Project {
@@ -193,6 +194,7 @@ pub fn delete(home: &Home, layer: &Layer, name: &str, machine: &str) -> Result<S
 }
 
 pub fn pin(home: &Home, layer: &Layer, name: &str, version: &str) -> Result<String> {
+    check_name(name)?;
     let item = layer.dir(home).join(name);
     let all = versions(&item)?;
     let exact = all.iter().find(|v| v.file == version).cloned();
@@ -225,6 +227,7 @@ pub fn pin(home: &Home, layer: &Layer, name: &str, version: &str) -> Result<Stri
 }
 
 pub fn history(home: &Home, layer: &Layer, name: &str) -> Result<Vec<String>> {
+    check_name(name)?;
     let item = layer.dir(home).join(name);
     let now = current(&item)?.map(|v| v.file);
     Ok(versions(&item)?
@@ -564,7 +567,18 @@ pub fn rotate(home: &Home) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::glob_match;
+    use super::{Layer, glob_match, history, pin};
+    use crate::Home;
+    use std::path::PathBuf;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "a3t-store-test-{}-{tag}",
+            crate::fs_util::unique_tag()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn glob_matches_prefixes_and_infixes() {
@@ -574,5 +588,33 @@ mod tests {
         assert!(!glob_match("S3_*", "SMTP_HOST"));
         assert!(glob_match("*é*", "café_key"));
         assert!(!glob_match("*a*a*a*a*a*a*a*a*a*a*b", &"a".repeat(60)));
+    }
+
+    #[test]
+    fn layer_project_rejects_path_traversal_and_invalid_names() {
+        for bad in ["", ".", "..", "../escape", "a/b", ".hidden", "/abs"] {
+            assert!(Layer::project(bad, None).is_err(), "{bad:?}");
+        }
+        assert!(Layer::project("myapp", None).is_ok());
+        assert!(Layer::project("my.app_1-x", Some("prod")).is_ok());
+    }
+
+    #[test]
+    fn pin_and_history_reject_invalid_secret_names_without_touching_outside_paths() {
+        let root = scratch("name-check");
+        let home = Home {
+            root: root.join("store"),
+        };
+        let layer = Layer::project("myapp", None).unwrap();
+        let outside = layer.dir(&home).parent().unwrap().join("OTHER");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("20261203T000000.000Z-mac.value.age"), b"x").unwrap();
+
+        for bad in ["../OTHER", "/tmp/OTHER", "lower", "A/B", ""] {
+            assert!(pin(&home, &layer, bad, "20261203").is_err(), "pin {bad:?}");
+            assert!(history(&home, &layer, bad).is_err(), "history {bad:?}");
+        }
+        assert!(!outside.join("pin").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
