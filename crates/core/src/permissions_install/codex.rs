@@ -1,3 +1,4 @@
+use super::{BINS, SECRET_CHANGES};
 use toml::{Table, Value};
 
 const TABLE: &str = "sandbox_workspace_write";
@@ -10,14 +11,16 @@ const HEAD: &str = "# az hooks install --permissions writes this file. az replac
 // prompt and a rule of the owner that forbids more still holds.
 fn rules() -> String {
     let mut out = format!("{HEAD}\n");
-    for bin in ["az", "a3t"] {
+    for bin in BINS {
         out.push_str(&format!(
             "prefix_rule(pattern = [\"{bin}\"], decision = \"allow\")\n"
         ));
     }
-    for bin in ["az", "a3t"] {
+    let verbs: Vec<String> = SECRET_CHANGES.iter().map(|v| format!("\"{v}\"")).collect();
+    for bin in BINS {
         out.push_str(&format!(
-            "prefix_rule(pattern = [\"{bin}\", \"secrets\", [\"set\", \"delete\", \"rotate\"]], decision = \"prompt\")\n"
+            "prefix_rule(pattern = [\"{bin}\", \"secrets\", [{}]], decision = \"prompt\")\n",
+            verbs.join(", ")
         ));
     }
     out

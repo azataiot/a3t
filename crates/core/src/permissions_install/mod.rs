@@ -12,6 +12,13 @@ pub(crate) struct Places {
     user_home: PathBuf,
 }
 
+// The names a3t installs under, and the secrets verbs that change what the
+// vault holds or which version is in use. These prompt in every agent.
+// `az secrets run` stays allowed on purpose: the owner chose no prompt for
+// it, so an agent can run any program with the secrets.
+pub(crate) const BINS: [&str; 2] = ["az", "a3t"];
+pub(crate) const SECRET_CHANGES: [&str; 5] = ["set", "delete", "rotate", "import", "use"];
+
 const PATTERN: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
 
 impl Places {

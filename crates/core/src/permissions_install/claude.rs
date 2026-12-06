@@ -1,8 +1,5 @@
-use super::Places;
+use super::{BINS, Places, SECRET_CHANGES};
 use serde_json::{Map, Value};
-
-const BINS: [&str; 2] = ["az", "a3t"];
-const SECRET_CHANGES: [&str; 3] = ["set", "delete", "rotate"];
 
 // Each entry goes into one list of `permissions`. The group names the entry
 // in `az doctor`.

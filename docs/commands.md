@@ -64,7 +64,9 @@ Two flags add more to the same run:
 az hooks install --all --permissions --rules
 ```
 
-- **`--permissions`**: lets Claude and Codex use the store and run `az` with no prompt. `az secrets set`, `delete` and `rotate` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store in `writable_roots` of `~/.codex/config.toml` and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
+- **`--permissions`**: lets Claude and Codex use the store and run `az` with no prompt. `az secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
+
+  `az secrets run` does not prompt. An agent with these rules can run any program with your secrets.
 - **`--rules`**: links the global rules file, as `az rules install` does.
 
 `az doctor` names each agent with missing permission rules.

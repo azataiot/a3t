@@ -65,7 +65,7 @@ fn install_claude_adds_the_entries_and_keeps_the_owners_rules() {
     assert_eq!(allow[0], "Bash(just:*)");
     let ask = list(&settings, "ask");
     for bin in ["az", "a3t"] {
-        for verb in ["set", "delete", "rotate"] {
+        for verb in ["set", "delete", "rotate", "import", "use"] {
             let entry = format!("Bash({bin} secrets {verb} *)");
             assert!(ask.contains(&entry), "{entry}: {ask:?}");
         }
@@ -458,7 +458,7 @@ fn install_codex_owns_its_rules_file_and_leaves_the_owners_file_alone() {
     );
     assert!(
         ours.contains(
-            "prefix_rule(pattern = [\"az\", \"secrets\", [\"set\", \"delete\", \"rotate\"]], decision = \"prompt\")"
+            "prefix_rule(pattern = [\"az\", \"secrets\", [\"set\", \"delete\", \"rotate\", \"import\", \"use\"]], decision = \"prompt\")"
         ),
         "{ours}"
     );
