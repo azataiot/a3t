@@ -168,10 +168,29 @@ impl Edits {
 
     /// Writes each file whose text changed, one time.
     pub fn write(self) -> Result<()> {
-        for planned in self.files {
-            if planned.first == planned.last {
-                continue;
+        let changed: Vec<&Planned> = self.files.iter().filter(|p| p.first != p.last).collect();
+        // An agent can save its settings while the plan runs. That save must
+        // not be lost, so a file that is no longer as the plan read it stops
+        // every write.
+        for planned in &changed {
+            let now = match std::fs::read_to_string(&planned.real) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => {
+                    return Err(Error::new(format!(
+                        "cannot read {}: {e}",
+                        planned.name.display()
+                    )));
+                }
+            };
+            if now != planned.first {
+                return Err(Error::new(format!(
+                    "{}: the file changed during the install, so nothing was written. Run the command again",
+                    planned.name.display()
+                )));
             }
+        }
+        for planned in changed {
             if let Some(parent) = planned.real.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -205,5 +224,33 @@ pub fn present(agent: Agent, user_home: &Path) -> Vec<&'static str> {
                 Vec::new()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Edits;
+
+    #[test]
+    fn a_file_that_changes_after_the_plan_read_it_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("a3t-edits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "model = \"a\"\n").unwrap();
+
+        let mut edits = Edits::default();
+        let add = |t: &str| {
+            Ok(if t.contains("x = 1") {
+                t.to_string()
+            } else {
+                format!("{t}x = 1\n")
+            })
+        };
+        assert!(edits.apply(&file, &add).unwrap());
+        std::fs::write(&file, "model = \"b\"\n").unwrap();
+        let error = edits.write().unwrap_err().to_string();
+        assert!(error.contains("changed"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "model = \"b\"\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
