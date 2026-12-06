@@ -253,6 +253,8 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
     // fetch, so a remote that was ahead leaves the sync as many as before.
     let first = if leased.is_some() { 0 } else { 1 };
     let mut in_sync = false;
+    let mut verified_tip: Option<String> = None;
+    let mut verified_signing = signing.is_some();
     for attempt in first..=PUSH_ATTEMPTS {
         let push_first = leased.as_ref().filter(|_| attempt == 0);
         let mut base = None;
@@ -287,8 +289,12 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
                 in_sync = true;
                 break;
             }
+            let mut first_signing = false;
             if let Some(signing) = &signing {
                 verify_incoming(repo, &branch, &fetched, signing, label)?;
+            } else if gated && under_signing(repo, &fetched)? {
+                verify_first_signing(repo, &fetched, label)?;
+                first_signing = true;
             }
             refuse_links(
                 repo,
@@ -301,6 +307,10 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
             if let Some(signing) = &signing {
                 git::run(repo, &["update-ref", &verified_ref(&branch), &fetched])?;
                 drop_settled_approvals(repo, signing)?;
+                verified_signing = true;
+            } else if first_signing {
+                git::run(repo, &["update-ref", &verified_ref(&branch), &fetched])?;
+                verified_signing = true;
             }
             remote_holds(repo, &fetched);
             base = Some(fetched);
@@ -355,6 +365,7 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
         set_upstream(repo, &branch)?;
         if base.as_deref() == Some(tip.as_str()) && one_address {
             pushed = tried.as_deref() == Some(tip.as_str());
+            verified_tip = Some(tip);
             break;
         }
         let refspec = format!("{tip}:refs/heads/{branch}");
@@ -371,6 +382,7 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
                 if one_address {
                     remote_took(repo, &branch, &tip);
                 }
+                verified_tip = Some(tip);
                 break;
             }
             Err(e) => e,
@@ -381,6 +393,7 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
         if matches!(&now, Ok(Some(now)) if *now == tip) && one_address {
             pushed = true;
             remote_took(repo, &branch, &tip);
+            verified_tip = Some(tip);
             break;
         }
         let moved = matches!(now, Ok(now) if now != base);
@@ -391,8 +404,11 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
         }
         tried = Some(tip);
     }
-    if signing.is_some() && !in_sync {
-        git::run(repo, &["update-ref", &verified_ref(&branch), "HEAD"])?;
+    if (verified_signing || signing.is_some())
+        && !in_sync
+        && let Some(tip) = &verified_tip
+    {
+        git::run(repo, &["update-ref", &verified_ref(&branch), tip])?;
     }
     taken.sort();
     taken.dedup();
@@ -713,7 +729,11 @@ fn verify_incoming(
         &["rev-parse", "--verify", "--quiet", &verified_ref(branch)],
     )
     .ok();
+    let approved = std::fs::read_to_string(&signing.approved).unwrap_or_default();
     if !git::has_commits(repo) {
+        if under_signing(repo, fetched)? {
+            report_untrusted(first_untrusted(repo, fetched, &approved, true)?, label)?;
+        }
         return Ok(());
     }
     // The remote may only move forward from the tip this Mac last verified.
@@ -727,8 +747,20 @@ fn verify_incoming(
         )));
     }
     let range = format!("{}..{fetched}", last_verified.as_deref().unwrap_or("HEAD"));
-    let approved = std::fs::read_to_string(&signing.approved).unwrap_or_default();
-    match first_untrusted(repo, &range, &approved, false)? {
+    report_untrusted(first_untrusted(repo, &range, &approved, false)?, label)
+}
+
+fn verify_first_signing(repo: &Path, fetched: &str, label: &str) -> Result<()> {
+    let range = if git::has_commits(repo) {
+        format!("HEAD..{fetched}")
+    } else {
+        fetched.to_string()
+    };
+    report_untrusted(first_untrusted(repo, &range, "", true)?, label)
+}
+
+fn report_untrusted(untrusted: Option<Untrusted>, label: &str) -> Result<()> {
+    match untrusted {
         None => Ok(()),
         Some(Untrusted {
             commit,
@@ -1034,7 +1066,7 @@ fn drop_settled_approvals(repo: &Path, signing: &Signing) -> Result<()> {
         .map(|l| format!("{l}\n"))
         .collect();
     if kept != approved {
-        std::fs::write(&signing.approved, kept)?;
+        crate::fs_util::write_atomic(&signing.approved, kept.as_bytes(), Some(0o600), true)?;
     }
     Ok(())
 }

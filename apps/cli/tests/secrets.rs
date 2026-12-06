@@ -2612,3 +2612,126 @@ fn run_exits_with_the_code_of_a_command_that_ends_by_itself() {
     assert_eq!(run("kill -TERM $$"), Some(143));
     assert_eq!(run_folders(&s), Vec::<std::ffi::OsString>::new());
 }
+
+#[test]
+fn an_unsigned_commit_after_the_first_signer_is_refused_before_pull_without_a_key() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let _west = s.machine("west");
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+
+    // An unsigned commit lands on the remote after west's first signer commit.
+    let west_vault = s.a3t_home("west").join("vault");
+    write(&west_vault.join("global/EVIL/1.age"), "evil\n");
+    git(&west_vault, &["add", "-f", "global"]);
+    git(
+        &west_vault,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "unsigned-after-signer",
+        ],
+    );
+    git(&west_vault, &["push", "-q", "origin", "HEAD"]);
+
+    let out = s.az("east", &s.root, &["sync"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("no trusted signature"),
+        "{}",
+        stderr(&out)
+    );
+    let east_vault = s.a3t_home("east").join("vault");
+    let log = git(&east_vault, &["log", "--format=%s"]);
+    assert!(!log.contains("unsigned-after-signer"), "{log}");
+}
+
+#[test]
+fn secrets_set_strips_crlf_and_rejects_empty_crlf_input() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+
+    let empty = s.az_input("east", &east, &["secrets", "set", "EMPTY_KEY"], "\r\n");
+    assert!(!empty.status.success(), "{}", stdout(&empty));
+    assert!(
+        stderr(&empty).contains("no value on stdin"),
+        "{}",
+        stderr(&empty)
+    );
+
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "CRLF_KEY"], "hello\r\n"));
+    let out = s.az(
+        "east",
+        &east,
+        &[
+            "secrets",
+            "run",
+            "--",
+            "python3",
+            "-c",
+            "import os; print(repr(os.environ['CRLF_KEY']))",
+        ],
+    );
+    assert_ok(&out);
+    assert_eq!(stdout(&out).trim(), "'hello'");
+}
+
+#[test]
+fn recovery_does_not_wedge_when_vault_or_store_fails() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    let vault = s.a3t_home("east").join("vault");
+    let recovery_file = s.root.join("recovery-key");
+
+    // Case 1: vault recipients fail to parse; recovery storage must stay untouched.
+    let broken = vault.join("recipients/broken");
+    write(&broken, "not-a-valid-age-recipient\n");
+    let mut cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "east",
+        &east,
+        &["key", "recovery"],
+    );
+    cmd.env("A3T_RECOVERY_FILE", &recovery_file);
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        !recovery_file.exists(),
+        "recovery storage must not be written when vault validation fails"
+    );
+    assert!(
+        !vault.join("recipients/recovery").exists(),
+        "recipient slot must be cleaned up on failure"
+    );
+    std::fs::remove_file(&broken).unwrap();
+
+    // Case 2: recovery storage fails; recipient slot must be cleaned up.
+    let bad_path = s.root.join("missing-dir/recovery-key");
+    let mut cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "east",
+        &east,
+        &["key", "recovery"],
+    );
+    cmd.env("A3T_RECOVERY_FILE", &bad_path);
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        !vault.join("recipients/recovery").exists(),
+        "recipient slot must be cleaned up when recovery storage fails"
+    );
+
+    // Retry with valid vault and valid recovery target now succeeds cleanly.
+    let mut cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "east",
+        &east,
+        &["key", "recovery"],
+    );
+    cmd.env("A3T_RECOVERY_FILE", &recovery_file);
+    assert_ok(&cmd.output().unwrap());
+    assert!(recovery_file.exists());
+    assert!(vault.join("recipients/recovery").exists());
+}

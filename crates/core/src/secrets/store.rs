@@ -175,7 +175,7 @@ pub fn set(
         Payload::Value(_) => "value",
         Payload::File { .. } => "file",
     };
-    let file = format!("{}-{}.{kind}.age", stamp::now(), machine_tag(machine));
+    let file = format!("{}-{}.{kind}.age", next_stamp(&item)?, machine_tag(machine));
     std::fs::write(item.join(&file), crypto::seal(&recipients, payload)?)?;
     let _ = std::fs::remove_file(item.join(PIN));
     Ok(format!("{name} set in {} as {file}", layer.label()))
@@ -186,11 +186,23 @@ pub fn delete(home: &Home, layer: &Layer, name: &str, machine: &str) -> Result<S
     let item = layer.dir(home).join(name);
     std::fs::create_dir_all(&item)?;
     std::fs::write(
-        item.join(format!("{}-{}.deleted", stamp::now(), machine_tag(machine))),
+        item.join(format!(
+            "{}-{}.deleted",
+            next_stamp(&item)?,
+            machine_tag(machine)
+        )),
         b"",
     )?;
     let _ = std::fs::remove_file(item.join(PIN));
     Ok(format!("{name} deleted in {}", layer.label()))
+}
+
+fn next_stamp(item: &Path) -> Result<String> {
+    let all = versions(item)?;
+    let last = all
+        .last()
+        .and_then(|v| v.file.split_once('-').map(|(s, _)| s));
+    Ok(stamp::now_after(last))
 }
 
 pub fn pin(home: &Home, layer: &Layer, name: &str, version: &str) -> Result<String> {
@@ -567,7 +579,7 @@ pub fn rotate(home: &Home) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layer, glob_match, history, pin};
+    use super::{Kind, Layer, current, delete, glob_match, history, pin};
     use crate::Home;
     use std::path::PathBuf;
 
@@ -615,6 +627,32 @@ mod tests {
             assert!(history(&home, &layer, bad).is_err(), "history {bad:?}");
         }
         assert!(!outside.join("pin").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_in_same_millisecond_beats_existing_value_version() {
+        let root = scratch("same-ms-delete");
+        let home = Home {
+            root: root.join("store"),
+        };
+        let layer = Layer::project("myapp", None).unwrap();
+        let item = layer.dir(&home).join("API_KEY");
+        std::fs::create_dir_all(&item).unwrap();
+        // Pre-populate a value version stamped at or slightly ahead of now so
+        // delete() sees a same-millisecond (or later) existing version.
+        let future_stamp = "20990101T000000.000Z";
+        let existing = format!("{future_stamp}-alpha.value.age");
+        std::fs::write(item.join(&existing), b"cipher").unwrap();
+
+        delete(&home, &layer, "API_KEY", "alpha").unwrap();
+        let cur = current(&item).unwrap().expect("version present");
+        assert_eq!(
+            cur.kind,
+            Kind::Deleted,
+            "expected Deleted to sort after {existing}, got {}",
+            cur.file
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

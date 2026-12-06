@@ -258,17 +258,40 @@ pub fn globals(project: &Project) -> Vec<String> {
 }
 
 fn read_value(name: &str) -> Result<Vec<u8>> {
-    if std::io::stdin().is_terminal() {
-        let value = rpassword::prompt_password(format!("value for {name}: "))?;
-        return Ok(value.into_bytes());
-    }
-    let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes)?;
+    let bytes = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password(format!("value for {name}: "))?.into_bytes()
+    } else {
+        let mut bytes = Vec::new();
+        std::io::stdin().read_to_end(&mut bytes)?;
+        bytes
+    };
+    normalize_value(bytes)
+}
+
+fn normalize_value(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     if bytes.ends_with(b"\n") {
         bytes.pop();
+        if bytes.ends_with(b"\r") {
+            bytes.pop();
+        }
     }
     if bytes.is_empty() {
         return Err(Error::new("no value on stdin"));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_value;
+
+    #[test]
+    fn normalize_value_strips_single_lf_or_crlf_and_rejects_empty() {
+        assert!(normalize_value(Vec::new()).is_err());
+        assert!(normalize_value(b"\n".to_vec()).is_err());
+        assert!(normalize_value(b"\r\n".to_vec()).is_err());
+        assert_eq!(normalize_value(b"secret\n".to_vec()).unwrap(), b"secret");
+        assert_eq!(normalize_value(b"secret\r\n".to_vec()).unwrap(), b"secret");
+        assert_eq!(normalize_value(b"a\nb\n".to_vec()).unwrap(), b"a\nb");
+    }
 }
