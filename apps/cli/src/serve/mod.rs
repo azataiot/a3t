@@ -10,7 +10,7 @@ use a3t_core::{ErrorKind, Home};
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use std::collections::HashMap;
@@ -133,7 +133,8 @@ pub(crate) fn serve(
                 let hosts = hosts.clone();
                 let pages_host = pages_host_mw.clone();
                 async move { known_host(hosts, pages_host, req, next).await }
-            }));
+            }))
+            .layer(axum::middleware::from_fn(security_headers));
         axum::serve(listener, app).await?;
         Ok(())
     })
@@ -209,6 +210,30 @@ where
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+}
+
+// Non-page app routes must not be framed by another site: framing would let
+// a foreign page clickjack write forms with this server's own Origin. Routes
+// that already set a sandbox CSP (doc files) keep it.
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let is_page = pages::is_page_route(req.uri().path());
+    let mut response = next.run(req).await;
+    if !is_page {
+        let headers = response.headers_mut();
+        headers
+            .entry(header::X_FRAME_OPTIONS)
+            .or_insert(HeaderValue::from_static("DENY"));
+        headers
+            .entry(header::CONTENT_SECURITY_POLICY)
+            .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
+        headers
+            .entry(header::X_CONTENT_TYPE_OPTIONS)
+            .or_insert(HeaderValue::from_static("nosniff"));
+        headers
+            .entry(header::REFERRER_POLICY)
+            .or_insert(HeaderValue::from_static("same-origin"));
+    }
+    response
 }
 
 // Only the configured names and the listen address are answered. A hostile

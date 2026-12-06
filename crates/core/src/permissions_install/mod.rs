@@ -19,6 +19,7 @@ pub(crate) struct Places {
 // approve the key of a machine.
 pub(crate) const BINS: [&str; 2] = ["az", "a3t"];
 pub(crate) const SECRET_CHANGES: [&str; 5] = ["set", "delete", "rotate", "import", "use"];
+pub(crate) const SECRET_CHANGES_NO_ARGS: [&str; 1] = ["rotate"];
 
 const PATTERN: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
 
