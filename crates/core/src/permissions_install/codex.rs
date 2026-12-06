@@ -2,74 +2,35 @@ use toml::{Table, Value};
 
 const TABLE: &str = "sandbox_workspace_write";
 const KEY: &str = "writable_roots";
-const MARKER: &str = "# a3t-permissions";
+const HEAD: &str = "# az hooks install --permissions writes this file. az replaces any change.";
 
 // `allow` runs the command outside the sandbox, so `az sync` can write the
-// store's `.git` and reach its remote. The most restrictive match wins, so
-// the secret changes still prompt.
-fn rules() -> Vec<String> {
-    let mut out = Vec::new();
+// store's `.git` and reach its remote. Codex reads every `.rules` file in the
+// folder, and the most restrictive match wins, so the secret changes still
+// prompt and a rule of the owner that forbids more still holds.
+fn rules() -> String {
+    let mut out = format!("{HEAD}\n");
     for bin in ["az", "a3t"] {
-        out.push(format!(
-            "prefix_rule(pattern = [\"{bin}\"], decision = \"allow\")  {MARKER}"
+        out.push_str(&format!(
+            "prefix_rule(pattern = [\"{bin}\"], decision = \"allow\")\n"
         ));
     }
     for bin in ["az", "a3t"] {
-        out.push(format!(
-            "prefix_rule(pattern = [\"{bin}\", \"secrets\", [\"set\", \"delete\", \"rotate\"]], decision = \"prompt\")  {MARKER}"
+        out.push_str(&format!(
+            "prefix_rule(pattern = [\"{bin}\", \"secrets\", [\"set\", \"delete\", \"rotate\"]], decision = \"prompt\")\n"
         ));
     }
     out
 }
 
-// Each line with whether Codex reads it as code. A line inside a
-// triple-quoted string is text, so a rule there has no effect.
-fn active_lines(text: &str) -> Vec<(&str, bool)> {
-    let mut open: Option<&str> = None;
-    text.lines()
-        .map(|line| {
-            let active = open.is_none();
-            let mut rest = line;
-            loop {
-                let next = ["\"\"\"", "'''"]
-                    .into_iter()
-                    .filter(|d| open.is_none_or(|o| o == *d))
-                    .filter_map(|d| rest.find(d).map(|at| (at, d)))
-                    .min();
-                let Some((at, delimiter)) = next else { break };
-                open = if open.is_some() {
-                    None
-                } else {
-                    Some(delimiter)
-                };
-                rest = &rest[at + delimiter.len()..];
-            }
-            (line, active)
-        })
-        .collect()
-}
-
-fn owned(line: &str) -> bool {
-    line.trim_end().ends_with(MARKER)
-}
-
-pub fn rules_updated(text: &str) -> String {
-    let wanted = rules();
-    let mut lines: Vec<(&str, bool)> = active_lines(text)
-        .into_iter()
-        .filter(|(l, active)| !active || !owned(l) || wanted.iter().any(|w| w == l))
-        .collect();
-    for line in &wanted {
-        if !lines.iter().any(|(l, active)| *active && l == line) {
-            lines.push((line, true));
-        }
+// The whole file belongs to a3t. A file of that name without the head line
+// is the owner's, so it stays.
+pub fn rules_updated(text: &str) -> Result<String, String> {
+    if text.is_empty() || text.starts_with(HEAD) {
+        Ok(rules())
+    } else {
+        Err("this file has no a3t head line, so it is the owner's and stays as it is".into())
     }
-    if text.lines().eq(lines.iter().map(|(l, _)| *l)) {
-        return text.to_string();
-    }
-    let mut out: String = lines.iter().map(|(l, _)| *l).collect::<Vec<_>>().join("\n");
-    out.push('\n');
-    out
 }
 
 fn parsed(text: &str) -> Result<Table, String> {
@@ -109,23 +70,57 @@ fn is_key(line: &str, key: &str) -> bool {
         .is_some_and(|rest| rest.trim_start().starts_with('='))
 }
 
+type Lines = Vec<(String, String)>;
+
+// Each line with its own end, so an edit keeps the ends of the other lines.
+fn split(text: &str) -> Lines {
+    text.split_inclusive('\n')
+        .map(|seg| {
+            let (content, end) = match seg.strip_suffix("\r\n") {
+                Some(c) => (c, "\r\n"),
+                None => match seg.strip_suffix('\n') {
+                    Some(c) => (c, "\n"),
+                    None => (seg, ""),
+                },
+            };
+            (content.to_string(), end.to_string())
+        })
+        .collect()
+}
+
+fn join(lines: &Lines) -> String {
+    lines.iter().map(|(c, e)| format!("{c}{e}")).collect()
+}
+
+// A new line after `at` takes the end of that line. The last line of a file
+// with no last newline gets one, and the new line takes its place as last.
+fn insert_after(lines: &mut Lines, at: usize, content: String, newline: &str) {
+    let end = if lines[at].1.is_empty() {
+        lines[at].1 = newline.to_string();
+        String::new()
+    } else {
+        lines[at].1.clone()
+    };
+    lines.insert(at + 1, (content, end));
+}
+
 // The lines with the root put into the table whose header is on line `h`.
 // The root goes first in the list, just after its `[`, so the other values,
 // their comments and the line breaks stay as they are.
-fn edit_at(lines: &[&str], h: usize, root: &str, empty: bool) -> Option<Vec<String>> {
-    let quoted = Value::String(root.to_string()).to_string();
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+fn edit_at(lines: &Lines, h: usize, quoted: &str, empty: bool, newline: &str) -> Option<Lines> {
+    let mut out = lines.clone();
     let end = lines[h + 1..]
         .iter()
-        .position(|l| is_header(l))
+        .position(|(l, _)| is_header(l))
         .map_or(lines.len(), |p| h + 1 + p);
-    match lines[h + 1..end].iter().position(|l| is_key(l, KEY)) {
-        None => out.insert(h + 1, format!("{KEY} = [{quoted}]")),
+    match lines[h + 1..end].iter().position(|(l, _)| is_key(l, KEY)) {
+        None => insert_after(&mut out, h, format!("{KEY} = [{quoted}]"), newline),
         Some(p) => {
-            let line = lines[h + 1 + p];
-            let open = line.find('=')? + line[line.find('=')?..].find('[')?;
+            let line = &lines[h + 1 + p].0;
+            let equals = line.find('=')?;
+            let open = equals + line[equals..].find('[')?;
             let gap = if empty { "" } else { ", " };
-            out[h + 1 + p] = format!("{}{quoted}{gap}{}", &line[..=open], &line[open + 1..]);
+            out[h + 1 + p].0 = format!("{}{quoted}{gap}{}", &line[..=open], &line[open + 1..]);
         }
     }
     Some(out)
@@ -155,21 +150,22 @@ pub fn config_updated(text: &str, root: &str) -> Result<String, String> {
             Value::Array(all.into_iter().map(Value::String).collect()),
         );
 
+    let quoted = Value::String(root.to_string()).to_string();
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let last = if text.is_empty() || text.ends_with('\n') {
-        newline
-    } else {
-        ""
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let candidates: Vec<Vec<String>> = match &current {
+    let lines = split(text);
+    let candidates: Vec<Lines> = match &current {
         None => {
-            let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-            if out.last().is_some_and(|l| !l.trim().is_empty()) {
-                out.push(String::new());
+            let mut out = lines.clone();
+            if let Some(last) = out.last_mut() {
+                if last.1.is_empty() {
+                    last.1 = newline.to_string();
+                }
+                if !last.0.trim().is_empty() {
+                    out.push((String::new(), newline.to_string()));
+                }
             }
-            out.push(format!("[{TABLE}]"));
-            out.push(format!("{KEY} = [{}]", Value::String(root.to_string())));
+            out.push((format!("[{TABLE}]"), newline.to_string()));
+            out.push((format!("{KEY} = [{quoted}]"), newline.to_string()));
             vec![out]
         }
         // A header line can also sit inside a string. The parse below keeps
@@ -177,27 +173,25 @@ pub fn config_updated(text: &str, root: &str) -> Result<String, String> {
         Some(present) => lines
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.split('#').next().unwrap_or("").trim() == format!("[{TABLE}]"))
-            .filter_map(|(h, _)| edit_at(&lines, h, root, present.is_empty()))
+            .filter(|(_, (l, _))| l.split('#').next().unwrap_or("").trim() == format!("[{TABLE}]"))
+            .filter_map(|(h, _)| edit_at(&lines, h, &quoted, present.is_empty(), newline))
             .collect(),
     };
     candidates
-        .into_iter()
-        .map(|out| format!("{}{last}", out.join(newline)))
+        .iter()
+        .map(join)
         .find(|new| parsed(new).ok().as_ref() == Some(&expected))
         .ok_or(format!(
             "no edit of {TABLE}.{KEY} changes only that list, so add {root} by hand"
         ))
 }
 
-pub fn present(config: &str, rules_text: &str, root: &str) -> Vec<(&'static str, bool)> {
-    let store = parsed(config)
-        .ok()
-        .and_then(|t| roots(&t).ok().flatten())
-        .is_some_and(|r| r.iter().any(|x| x == root));
-    let active = active_lines(rules_text);
-    let az = rules()
-        .iter()
-        .all(|w| active.iter().any(|(l, on)| *on && l == w));
-    vec![("store", store), ("az", az)]
+pub fn present(config: &str, rules_text: &str, root: Option<&str>) -> Vec<(&'static str, bool)> {
+    let store = root.is_some_and(|root| {
+        parsed(config)
+            .ok()
+            .and_then(|t| roots(&t).ok().flatten())
+            .is_some_and(|r| r.iter().any(|x| x == root))
+    });
+    vec![("store", store), ("az", rules_text == rules())]
 }

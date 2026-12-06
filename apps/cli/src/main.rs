@@ -829,21 +829,24 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
         } => {
             let user_home = a3t_core::home::user_home()?;
             let agents = chosen_agents(agent, all)?;
-            // Every file is judged before the first write, so a refusal
+            // Every change is judged before the first write, so a refusal
             // leaves each agent as it was.
+            let mut edits = hooks_install::Edits::default();
+            let mut lines = Vec::new();
             for &agent in &agents {
                 if permissions {
-                    permissions_install::check(&home, agent, &user_home)?;
+                    lines.push(permissions_install::plan(
+                        &mut edits, &home, agent, &user_home,
+                    )?);
                 }
-                hooks_install::check_install(agent, &user_home)?;
-            }
-            let mut lines = Vec::new();
-            for agent in agents {
-                if permissions {
-                    lines.push(permissions_install::install(&home, agent, &user_home)?);
-                }
-                lines.push(hooks_install::install(agent, &user_home)?);
+                lines.push(hooks_install::plan(&mut edits, agent, &user_home)?);
                 if link_rules {
+                    rules::check_global(&home, agent, &user_home)?;
+                }
+            }
+            edits.write()?;
+            if link_rules {
+                for &agent in &agents {
                     lines.push(rules::install_global(&home, agent, &user_home)?);
                 }
             }

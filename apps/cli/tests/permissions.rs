@@ -35,8 +35,6 @@ fn writable_roots(path: &Path) -> Vec<String> {
         .collect()
 }
 
-const OWNED: &str = "# a3t-permissions";
-
 #[test]
 fn install_claude_adds_the_entries_and_keeps_the_owners_rules() {
     let s = Sandbox::new();
@@ -98,7 +96,7 @@ fn install_twice_changes_nothing_the_second_time() {
     let files = [
         ".claude/settings.json",
         ".codex/config.toml",
-        ".codex/rules/default.rules",
+        ".codex/rules/a3t.rules",
         ".codex/hooks.json",
     ];
     let first: Vec<String> = files
@@ -160,7 +158,7 @@ fn install_refuses_a_settings_file_that_is_not_json_and_writes_nothing() {
             "{text}: no hook entries after a refusal"
         );
         assert!(
-            std::fs::symlink_metadata(user_file(&s, ".codex/rules/default.rules")).is_err(),
+            std::fs::symlink_metadata(user_file(&s, ".codex/rules/a3t.rules")).is_err(),
             "{text}"
         );
         std::fs::remove_file(&file).unwrap();
@@ -253,38 +251,6 @@ fn install_codex_skips_a_header_inside_a_string() {
     let table: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
     assert_eq!(table["notes"].as_str(), Some("[sandbox_workspace_write]\n"));
     assert_eq!(writable_roots(&file), vec![store_root(&s)]);
-}
-
-#[test]
-fn rules_inside_a_string_do_not_count() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    assert_ok(&s.az(
-        "alpha",
-        &s.root,
-        &["hooks", "install", "codex", "--permissions"],
-    ));
-    let file = user_file(&s, ".codex/rules/default.rules");
-    let lines = std::fs::read_to_string(&file).unwrap();
-    write(&file, &format!("EXAMPLE = \"\"\"\n{lines}\"\"\"\n"));
-
-    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
-    assert!(doctor.contains("codex permissions: missing az"), "{doctor}");
-    assert_ok(&s.az(
-        "alpha",
-        &s.root,
-        &["hooks", "install", "codex", "--permissions"],
-    ));
-    let after = std::fs::read_to_string(&file).unwrap();
-    assert!(
-        after.starts_with(&format!("EXAMPLE = \"\"\"\n{lines}\"\"\"\n")),
-        "{after}"
-    );
-    assert_eq!(
-        after.lines().filter(|l| l.ends_with(OWNED)).count(),
-        8,
-        "{after}"
-    );
 }
 
 #[test]
@@ -382,48 +348,6 @@ fn install_codex_adds_the_sandbox_table_when_it_is_missing() {
 }
 
 #[test]
-fn install_codex_rules_appends_once_and_keeps_the_owners_rules() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let file = user_file(&s, ".codex/rules/default.rules");
-    let mine = "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")\n";
-    write(
-        &file,
-        &format!("{mine}prefix_rule(pattern = [\"az\", \"old\"], decision = \"allow\")  {OWNED}\n"),
-    );
-
-    assert_ok(&s.az(
-        "alpha",
-        &s.root,
-        &["hooks", "install", "codex", "--permissions"],
-    ));
-    let after = std::fs::read_to_string(&file).unwrap();
-    assert!(after.starts_with(mine), "{after}");
-    assert!(!after.contains("\"old\""), "{after}");
-    let owned: Vec<&str> = after.lines().filter(|l| l.ends_with(OWNED)).collect();
-    assert_eq!(owned.len(), 4, "{after}");
-    assert!(
-        owned
-            .iter()
-            .any(|l| l.starts_with("prefix_rule(pattern = [\"az\"], decision = \"allow\")")),
-        "{after}"
-    );
-    assert!(
-        owned.iter().any(|l| l.starts_with(
-            "prefix_rule(pattern = [\"az\", \"secrets\", [\"set\", \"delete\", \"rotate\"]], decision = \"prompt\")"
-        )),
-        "{after}"
-    );
-
-    assert_ok(&s.az(
-        "alpha",
-        &s.root,
-        &["hooks", "install", "codex", "--permissions"],
-    ));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
-}
-
-#[test]
 fn install_writes_through_a_linked_settings_file() {
     let s = Sandbox::new();
     s.setup("alpha");
@@ -480,7 +404,7 @@ fn hooks_install_without_a_flag_writes_no_permission_rules() {
     let settings = json(&user_file(&s, ".claude/settings.json"));
     assert!(settings.get("permissions").is_none(), "{settings}");
     assert!(std::fs::symlink_metadata(user_file(&s, ".codex/config.toml")).is_err());
-    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/rules/default.rules")).is_err());
+    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/rules/a3t.rules")).is_err());
 
     let out = s.az(
         "alpha",
@@ -510,4 +434,142 @@ fn hooks_install_with_rules_links_the_rules_as_rules_install_does() {
     );
     assert!(user_file(&s, ".codex/hooks.json").exists());
     assert!(std::fs::symlink_metadata(user_file(&s, ".codex/config.toml")).is_err());
+}
+
+#[test]
+fn install_codex_owns_its_rules_file_and_leaves_the_owners_file_alone() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let mine = user_file(&s, ".codex/rules/default.rules");
+    let text = "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")\n";
+    write(&mine, text);
+
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), text);
+    let file = user_file(&s, ".codex/rules/a3t.rules");
+    let ours = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        ours.contains("prefix_rule(pattern = [\"az\"], decision = \"allow\")"),
+        "{ours}"
+    );
+    assert!(
+        ours.contains(
+            "prefix_rule(pattern = [\"az\", \"secrets\", [\"set\", \"delete\", \"rotate\"]], decision = \"prompt\")"
+        ),
+        "{ours}"
+    );
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), ours);
+
+    write(&file, &format!("{ours}# a line by hand\n"));
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(doctor.contains("codex permissions: missing az"), "{doctor}");
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), ours);
+
+    write(
+        &file,
+        "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\n",
+    );
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("a3t.rules"), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\n"
+    );
+}
+
+#[test]
+fn a_rules_link_that_cannot_be_made_stops_every_write() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "claude", "--permissions", "--rules"],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("user/AGENTS.md"), "{}", stderr(&out));
+    assert!(std::fs::symlink_metadata(user_file(&s, ".claude/settings.json")).is_err());
+}
+
+#[test]
+fn two_names_for_one_file_are_judged_as_one_file() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let shared = s.root.join("dotfiles/shared");
+    write(&shared, "");
+    std::fs::create_dir_all(user_file(&s, ".codex")).unwrap();
+    std::os::unix::fs::symlink(&shared, user_file(&s, ".codex/config.toml")).unwrap();
+    std::os::unix::fs::symlink(&shared, user_file(&s, ".codex/hooks.json")).unwrap();
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "");
+    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/rules/a3t.rules")).is_err());
+}
+
+#[test]
+fn a_pattern_character_above_the_home_folder_is_no_problem() {
+    let s = Sandbox::new();
+    let home = s.root.join("h[1]");
+    let out = s
+        .command(
+            env!("CARGO_BIN_EXE_az"),
+            "alpha",
+            &s.root,
+            &["hooks", "install", "claude", "--permissions"],
+        )
+        .env("HOME", &home)
+        .env("A3T_HOME", home.join("store"))
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    let settings = json(&home.join(".claude/settings.json"));
+    assert!(
+        list(&settings, "allow").contains(&"Read(~/store/**)".to_string()),
+        "{settings}"
+    );
+}
+
+#[test]
+fn install_codex_keeps_each_line_end_as_it_was() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".codex/config.toml");
+    write(
+        &file,
+        "model = \"x\"\n\n[sandbox_workspace_write]\r\nnetwork_access = true\r\n",
+    );
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        after.starts_with("model = \"x\"\n\n[sandbox_workspace_write]\r\nwritable_roots = ["),
+        "{after:?}"
+    );
+    assert!(after.ends_with("network_access = true\r\n"), "{after:?}");
 }

@@ -50,10 +50,15 @@ pub fn global_linked(home: &Home, agent: Agent, user_home: &Path) -> bool {
     std::fs::read_link(global_target(agent, user_home)).is_ok_and(|t| t == global_source(home))
 }
 
-// Links the global rules to the place one agent reads. A file or a link that
-// is in the way moves to a backup beside it, and an older backup is never
-// replaced. An agent with no config folder is not installed, so it is skipped.
-pub fn install_global(home: &Home, agent: Agent, user_home: &Path) -> Result<String> {
+enum GlobalStep {
+    Linked,
+    Skipped(PathBuf),
+    Link(Option<PathBuf>),
+}
+
+// What linking the global rules for one agent does, with every refusal known
+// before anything moves.
+fn global_step(home: &Home, agent: Agent, user_home: &Path) -> Result<GlobalStep> {
     let source = global_source(home);
     if !std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_file()) {
         return Err(Error::new(format!(
@@ -61,30 +66,54 @@ pub fn install_global(home: &Home, agent: Agent, user_home: &Path) -> Result<Str
             source.display()
         )));
     }
-    let name = agent.name();
     let link = global_target(agent, user_home);
     if global_linked(home, agent, user_home) {
-        return Ok(format!("{name} rules: already linked"));
+        return Ok(GlobalStep::Linked);
     }
     let folder = link.parent().unwrap_or(user_home);
     if !folder.is_dir() {
-        return Ok(format!(
-            "{name} rules: skipped, {} does not exist",
-            folder.display()
-        ));
+        return Ok(GlobalStep::Skipped(folder.to_path_buf()));
     }
-    let mut kept = String::new();
-    if std::fs::symlink_metadata(&link).is_ok() {
-        let mut backup = link.clone().into_os_string();
-        backup.push(BACKUP_SUFFIX);
-        let backup = PathBuf::from(backup);
-        if std::fs::symlink_metadata(&backup).is_ok() {
-            return Err(Error::new(format!(
-                "{} is in the way and {} already exists. Move one of them away first",
-                link.display(),
-                backup.display()
-            )));
+    if std::fs::symlink_metadata(&link).is_err() {
+        return Ok(GlobalStep::Link(None));
+    }
+    let mut backup = link.clone().into_os_string();
+    backup.push(BACKUP_SUFFIX);
+    let backup = PathBuf::from(backup);
+    if std::fs::symlink_metadata(&backup).is_ok() {
+        return Err(Error::new(format!(
+            "{} is in the way and {} already exists. Move one of them away first",
+            link.display(),
+            backup.display()
+        )));
+    }
+    Ok(GlobalStep::Link(Some(backup)))
+}
+
+/// Refuses, with no change, a global rules link that cannot be made.
+pub fn check_global(home: &Home, agent: Agent, user_home: &Path) -> Result<()> {
+    global_step(home, agent, user_home).map(|_| ())
+}
+
+// Links the global rules to the place one agent reads. A file or a link that
+// is in the way moves to a backup beside it, and an older backup is never
+// replaced. An agent with no config folder is not installed, so it is skipped.
+pub fn install_global(home: &Home, agent: Agent, user_home: &Path) -> Result<String> {
+    let name = agent.name();
+    let source = global_source(home);
+    let link = global_target(agent, user_home);
+    let backup = match global_step(home, agent, user_home)? {
+        GlobalStep::Linked => return Ok(format!("{name} rules: already linked")),
+        GlobalStep::Skipped(folder) => {
+            return Ok(format!(
+                "{name} rules: skipped, {} does not exist",
+                folder.display()
+            ));
         }
+        GlobalStep::Link(backup) => backup,
+    };
+    let mut kept = String::new();
+    if let Some(backup) = backup {
         std::fs::rename(&link, &backup)?;
         kept = format!(", the old file is {}", backup.display());
     }

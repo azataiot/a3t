@@ -59,83 +59,100 @@ impl Agent {
 }
 
 pub fn install(agent: Agent, user_home: &Path) -> Result<String> {
+    let mut edits = Edits::default();
+    let line = plan(&mut edits, agent, user_home)?;
+    edits.write()?;
+    Ok(line)
+}
+
+/// Puts the hook entries of one agent into `edits` and says what changes.
+pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String> {
     let file = agent.file(user_home);
-    if rewrite(&file, &|text| agent.updated(text))? {
-        Ok(format!(
+    Ok(if edits.apply(&file, &|text| agent.updated(text))? {
+        format!(
             "{}: installed the a3t hook entries in {}",
             agent.name(),
             file.display()
-        ))
+        )
     } else {
-        Ok(format!(
+        format!(
             "{}: hook entries already present in {}",
             agent.name(),
             file.display()
-        ))
-    }
+        )
+    })
 }
 
-/// Applies `update` to an agent settings file and tells whether it changed.
-pub(crate) fn rewrite(
-    file: &Path,
-    update: &dyn Fn(&str) -> std::result::Result<String, String>,
-) -> Result<bool> {
-    let Some((real, after)) = planned(file, update)? else {
-        return Ok(false);
-    };
-    if let Some(parent) = real.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    replace(&real, &after)?;
-    Ok(true)
+/// The new text of each settings file, judged in full before the first
+/// write. Two names for one file share one entry, so each change sees the
+/// change before it.
+#[derive(Default)]
+pub struct Edits {
+    files: Vec<(PathBuf, String, String)>,
 }
 
-/// Runs `update` without a write, so a refusal shows before any file changes.
-pub(crate) fn check(
-    file: &Path,
-    update: &dyn Fn(&str) -> std::result::Result<String, String>,
-) -> Result<()> {
-    planned(file, update).map(|_| ())
-}
-
-/// The hook entries refuse a file they cannot read, without a write.
-pub fn check_install(agent: Agent, user_home: &Path) -> Result<()> {
-    check(&agent.file(user_home), &|text| agent.updated(text))
-}
-
-// The file to write and its new text, or None when nothing changes.
-fn planned(
-    file: &Path,
-    update: &dyn Fn(&str) -> std::result::Result<String, String>,
-) -> Result<Option<(PathBuf, String)>> {
-    let refuse =
-        |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
-    // A settings file can be a link into a dotfiles repo. The write goes to
-    // the file behind it, so the link stays.
-    let real = match std::fs::canonicalize(file) {
-        Ok(real) => real,
-        Err(_) if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) => {
-            return Err(refuse(
-                "the link points to a file that does not exist".into(),
-            ));
+impl Edits {
+    /// Applies `update` to the text of `file` as this plan has it, and tells
+    /// whether the text changed.
+    pub(crate) fn apply(
+        &mut self,
+        file: &Path,
+        update: &dyn Fn(&str) -> std::result::Result<String, String>,
+    ) -> Result<bool> {
+        let refuse =
+            |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
+        // A settings file can be a link into a dotfiles repo. The write goes
+        // to the file behind it, so the link stays.
+        let real = match std::fs::canonicalize(file) {
+            Ok(real) => real,
+            Err(_) if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) => {
+                return Err(refuse(
+                    "the link points to a file that does not exist".into(),
+                ));
+            }
+            Err(_) => file.to_path_buf(),
+        };
+        let index = match self.files.iter().position(|(r, _, _)| *r == real) {
+            Some(i) => i,
+            None => {
+                let text = match std::fs::read_to_string(&real) {
+                    Ok(text) => text,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => {
+                        return Err(Error::new(format!("cannot read {}: {e}", file.display())));
+                    }
+                };
+                self.files.push((real, text.clone(), text));
+                self.files.len() - 1
+            }
+        };
+        let before = self.files[index].2.clone();
+        let after = update(&before).map_err(refuse)?;
+        if after == before {
+            return Ok(false);
         }
-        Err(_) => file.to_path_buf(),
-    };
-    let before = match std::fs::read_to_string(&real) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(Error::new(format!("cannot read {}: {e}", file.display()))),
-    };
-    let after = update(&before).map_err(refuse)?;
-    if after == before {
-        return Ok(None);
+        // A broken settings file stops every session of that agent, so the
+        // new text must pass the same parser before it replaces the old file.
+        if update(&after).as_deref() != Ok(after.as_str()) {
+            return Err(refuse("the new file did not read back as written".into()));
+        }
+        self.files[index].2 = after;
+        Ok(true)
     }
-    // A broken settings file stops every session of that agent, so the new
-    // text must pass the same parser before it replaces the old file.
-    if update(&after).as_deref() != Ok(after.as_str()) {
-        return Err(refuse("the new file did not read back as written".into()));
+
+    /// Writes each file whose text changed, one time.
+    pub fn write(self) -> Result<()> {
+        for (real, first, last) in self.files {
+            if first == last {
+                continue;
+            }
+            if let Some(parent) = real.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            replace(&real, &last)?;
+        }
+        Ok(())
     }
-    Ok(Some((real, after)))
 }
 
 // The new text goes to a file that this call creates, with the mode of the

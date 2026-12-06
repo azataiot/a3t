@@ -16,7 +16,7 @@ fn entries(places: &Places) -> Result<Entries, String> {
         (
             "store",
             "additionalDirectories",
-            places.dir_path(&places.store),
+            places.dir_path(&places.store)?,
         ),
     ];
     for bin in BINS {
