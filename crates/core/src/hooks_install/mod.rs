@@ -212,13 +212,16 @@ impl Edits {
             staged.push(stage(&planned.real, &planned.last)?);
         }
         let mut written = Vec::new();
+        let mut published: Vec<&Planned> = Vec::new();
         for (planned, staged) in changed.iter().zip(staged) {
             // The check just before the rename makes the window small. It
             // cannot close it: a save between the check and the rename is
-            // still replaced.
+            // still replaced. A file this run already wrote must still hold
+            // what it wrote, so a later grant never lands without its guard.
             kept.iter()
                 .chain(std::iter::once(planned))
                 .try_for_each(|p| p.unchanged())
+                .and_then(|()| published.iter().try_for_each(|p| p.as_written()))
                 .map_err(|e| {
                     if written.is_empty() {
                         e
@@ -228,6 +231,7 @@ impl Edits {
                 })?;
             staged.publish()?;
             written.push(planned.name.display().to_string());
+            published.push(planned);
             between();
         }
         Ok(())
@@ -236,6 +240,14 @@ impl Edits {
 
 impl Planned {
     fn unchanged(&self) -> Result<()> {
+        self.holds(&self.first)
+    }
+
+    fn as_written(&self) -> Result<()> {
+        self.holds(&self.last)
+    }
+
+    fn holds(&self, text: &str) -> Result<()> {
         let now = match std::fs::read_to_string(&self.real) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -246,7 +258,7 @@ impl Planned {
                 )));
             }
         };
-        if now != self.first {
+        if now != text {
             return Err(Error::new(format!(
                 "{}: the file changed during the install, so it was not written. Run the command again",
                 self.name.display()
@@ -377,6 +389,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "saved\n");
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(left.len(), 2, "a staged file was left behind");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_to_a_file_written_earlier_stops_the_next_write() {
+        let dir = std::env::temp_dir().join(format!("a3t-edits-pub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hooks = dir.join("hooks.json");
+        let config = dir.join("config.toml");
+        std::fs::write(&hooks, "a\n").unwrap();
+        std::fs::write(&config, "b\n").unwrap();
+
+        let mut edits = Edits::default();
+        let add = |t: &str| {
+            Ok(if t.ends_with("x\n") {
+                t.to_string()
+            } else {
+                format!("{t}x\n")
+            })
+        };
+        edits.apply(&hooks, &add).unwrap();
+        edits.apply(&config, &add).unwrap();
+        let drop_guard = || {
+            if std::fs::read_to_string(&hooks).unwrap() == "a\nx\n" {
+                std::fs::write(&hooks, "a\n").unwrap();
+            }
+        };
+        let error = edits.write_with(&drop_guard).unwrap_err().to_string();
+        assert!(error.contains("hooks.json: the file changed"), "{error}");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "b\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
