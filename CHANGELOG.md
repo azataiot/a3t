@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Reviewers can write their own answer to a document question and edit it after saving.
+
 ## [0.6.0](https://github.com/azataiot/a3t/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 

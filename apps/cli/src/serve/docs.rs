@@ -1398,6 +1398,8 @@ fn handle_question(
     };
     let mut question = String::new();
     let mut choices = Vec::new();
+    let mut custom_selected = false;
+    let mut custom_text = String::new();
     let mut note = String::new();
     for pair in body.split('&') {
         if pair.is_empty() {
@@ -1408,7 +1410,17 @@ fn handle_question(
         let v = decode_form_component(v);
         match k.as_str() {
             "question" => question = v,
+            "choices" if v.is_empty() => {
+                if custom_selected {
+                    return app.fail(
+                        StatusCode::BAD_REQUEST,
+                        "Select the custom answer only once.",
+                    );
+                }
+                custom_selected = true;
+            }
             "choices" => choices.push(v),
+            "custom_choice" => custom_text = v,
             "note" => note = v,
             _ => {}
         }
@@ -1431,16 +1443,19 @@ fn handle_question(
         );
     }
     let distinct: std::collections::BTreeSet<_> = choices.iter().collect();
+    let custom_choice = custom_selected.then(|| custom_text.trim());
+    let count = choices.len() + usize::from(custom_selected);
     if distinct.len() != choices.len()
-        || (!block.multi && choices.len() > 1)
-        || (block.typed && choices.is_empty())
+        || (custom_selected && block.options.is_empty())
+        || (!block.multi && count > 1)
+        || (block.typed && count == 0)
         || choices
             .iter()
             .any(|choice| !block.options.iter().any(|opt| &opt.label == choice))
     {
         return app.fail(
             StatusCode::BAD_REQUEST,
-            "Choose from the current options for this question.",
+            "Choose a current option or write your own answer.",
         );
     }
     let loaded = match comments::load(&found.comments_dir()) {
@@ -1451,10 +1466,18 @@ fn handle_question(
         .questions
         .iter()
         .find(|answer| answer.question == question);
-    if !previous.is_some_and(|a| a.choices == choices && a.note == note.trim())
-        && let Err(e) =
-            comments::answer_question(&found.comments_dir(), &question, &app.owner, choices, &note)
-    {
+    if !previous.is_some_and(|a| {
+        a.listed_choices() == choices
+            && a.custom_choice.as_deref() == custom_choice
+            && a.note == note.trim()
+    }) && let Err(e) = comments::answer_question_with_custom(
+        &found.comments_dir(),
+        &question,
+        &app.owner,
+        choices,
+        custom_choice,
+        &note,
+    ) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
     let target = if previous.is_some() {

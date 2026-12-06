@@ -1282,7 +1282,7 @@ pub fn render_questions_into_html(
             let input_type = if q.multi { "checkbox" } else { "radio" };
             card.push_str("<div class=\"q-options\">");
             for opt in &q.options {
-                let checked = answer.is_some_and(|a| a.choices.iter().any(|c| c == &opt.label));
+                let checked = answer.is_some_and(|a| a.listed_choices().contains(&opt.label));
                 card.push_str("<label class=\"q-opt\"><input type=\"");
                 card.push_str(input_type);
                 card.push_str("\" name=\"choices\" value=\"");
@@ -1302,10 +1302,24 @@ pub fn render_questions_into_html(
                 }
                 card.push_str("</label>");
             }
+            let custom = answer.and_then(|a| a.custom_choice.as_deref());
+            card.push_str("<div class=\"q-opt q-custom\"><label><input type=\"");
+            card.push_str(input_type);
+            card.push_str("\" name=\"choices\" value=\"\"");
+            if custom.is_some() {
+                card.push_str(" checked");
+            }
+            card.push_str("><span id=\"a3t_custom-label-");
+            card.push_str(&q.key);
+            card.push_str("\">Write my own answer</span></label><input class=\"q-custom-text\" type=\"text\" name=\"custom_choice\" aria-labelledby=\"a3t_custom-label-");
+            card.push_str(&q.key);
+            card.push_str("\" value=\"");
+            let _ = escape_html(&mut card, custom.unwrap_or_default());
+            card.push_str("\"></div>");
             card.push_str("</div>");
         }
         card.push_str("<div class=\"q-foot\"><input class=\"q-note\" type=\"text\" aria-label=\"Optional note\" name=\"note\" placeholder=\"");
-        card.push_str(if q.typed {
+        card.push_str(if !q.options.is_empty() {
             "Optional note"
         } else {
             "Optional note or custom choice"
