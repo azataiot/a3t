@@ -818,6 +818,12 @@ fn turned_off_hooks_stop_the_permissions_and_show_in_doctor() {
             "[features]\nhooks = false\n",
             "features.hooks",
         ),
+        (
+            "codex",
+            ".codex/config.toml",
+            "[features]\ncodex_hooks = false\n",
+            "features.hooks",
+        ),
     ] {
         let s = Sandbox::new();
         s.setup("alpha");

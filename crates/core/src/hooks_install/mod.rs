@@ -272,13 +272,16 @@ pub(crate) fn claude_off(text: &str) -> bool {
         .is_ok_and(|v| v.get("disableAllHooks") == Some(&serde_json::Value::Bool(true)))
 }
 
-/// Tells whether the Codex config turns the hooks feature off.
+/// Tells whether the Codex config turns the hooks feature off. The old
+/// name `codex_hooks` still works, and `hooks` wins when both are set.
 pub(crate) fn codex_off(text: &str) -> bool {
     text.parse::<toml::Table>().is_ok_and(|t| {
-        t.get("features")
-            .and_then(|f| f.get("hooks"))
-            .and_then(|h| h.as_bool())
-            == Some(false)
+        let flag = |name: &str| {
+            t.get("features")
+                .and_then(|f| f.get(name))
+                .and_then(|h| h.as_bool())
+        };
+        flag("hooks").or_else(|| flag("codex_hooks")) == Some(false)
     })
 }
 
