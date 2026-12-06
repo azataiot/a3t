@@ -735,3 +735,42 @@ fn a_link_to_a_missing_folder_stops_every_write() {
         );
     }
 }
+
+#[test]
+fn codex_home_names_the_profile_that_install_and_doctor_use() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let profile = s.root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
+    let az = |args: &[&str]| {
+        s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, args)
+            .env("CODEX_HOME", &profile)
+            .output()
+            .unwrap()
+    };
+
+    assert_ok(&az(&[
+        "hooks",
+        "install",
+        "codex",
+        "--permissions",
+        "--rules",
+    ]));
+    assert_eq!(
+        writable_roots(&profile.join("config.toml")),
+        store_roots(&s)
+    );
+    assert!(profile.join("hooks.json").is_file());
+    assert!(profile.join("rules/a3t.rules").is_file());
+    assert_eq!(
+        std::fs::read_link(profile.join("AGENTS.md")).unwrap(),
+        s.a3t_home("alpha").join("user/AGENTS.md")
+    );
+    assert!(
+        std::fs::symlink_metadata(user_file(&s, ".codex")).is_err(),
+        "the default profile was written"
+    );
+    let doctor = stdout(&az(&["doctor"]));
+    assert!(doctor.contains("codex permissions: store, az"), "{doctor}");
+}

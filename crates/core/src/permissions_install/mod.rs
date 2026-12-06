@@ -82,10 +82,10 @@ fn exact(path: &Path) -> std::result::Result<&str, String> {
 fn files(agent: Agent, user_home: &Path) -> Vec<PathBuf> {
     match agent {
         Agent::Claude => vec![agent.file(user_home)],
-        Agent::Codex => vec![
-            user_home.join(".codex/config.toml"),
-            user_home.join(".codex/rules/a3t.rules"),
-        ],
+        Agent::Codex => {
+            let codex = crate::home::codex_home(user_home);
+            vec![codex.join("config.toml"), codex.join("rules/a3t.rules")]
+        }
         Agent::Agy | Agent::Grok => Vec::new(),
     }
 }

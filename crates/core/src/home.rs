@@ -253,6 +253,18 @@ pub fn user_home() -> Result<PathBuf> {
         .ok_or_else(|| Error::new("HOME is not set"))
 }
 
+/// The folder Codex reads its settings from: `CODEX_HOME` when it is set,
+/// as Codex itself does, else `~/.codex`.
+pub fn codex_home(user_home: &std::path::Path) -> PathBuf {
+    match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            std::path::absolute(&dir).unwrap_or(dir)
+        }
+        None => user_home.join(".codex"),
+    }
+}
+
 pub fn machine_name() -> String {
     if let Ok(name) = std::env::var("A3T_MACHINE") {
         return name;

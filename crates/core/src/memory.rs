@@ -49,7 +49,7 @@ pub fn native(agent: Agent, checkout: Option<&Path>) -> Result<PathBuf> {
                 .join(claude_slug(checkout))
                 .join("memory")
         }
-        Agent::Codex => home.join(".codex/memories"),
+        Agent::Codex => crate::home::codex_home(&home).join("memories"),
         Agent::Grok => home.join(".grok/memory-v2"),
     })
 }

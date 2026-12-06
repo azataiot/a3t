@@ -58,6 +58,8 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
 
+When `CODEX_HOME` is set, a3t uses that folder in place of `~/.codex`, as Codex does.
+
 Two flags add more to the same run:
 
 ```bash
