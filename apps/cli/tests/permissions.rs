@@ -25,6 +25,14 @@ fn store_root(s: &Sandbox) -> String {
     s.a3t_home("alpha").display().to_string()
 }
 
+// Codex may write the folders that agents work in, never the vault.
+fn store_roots(s: &Sandbox) -> Vec<String> {
+    ["projects", "user", "skills", "memory"]
+        .iter()
+        .map(|f| s.a3t_home("alpha").join(f).display().to_string())
+        .collect()
+}
+
 fn writable_roots(path: &Path) -> Vec<String> {
     let table: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
     table["sandbox_workspace_write"]["writable_roots"]
@@ -186,7 +194,7 @@ fn install_codex_adds_the_root_to_an_existing_sandbox_table_and_keeps_comments()
             .unwrap_or_else(|| panic!("lost or moved: {line}\n{after}"));
         rest = &rest[at + line.len()..];
     }
-    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+    assert_eq!(writable_roots(&file), store_roots(&s));
     let table_at = after.find("[sandbox_workspace_write]").unwrap();
     let root_at = after.find("writable_roots").unwrap();
     assert!(
@@ -205,7 +213,7 @@ fn install_codex_adds_the_root_to_an_existing_sandbox_table_and_keeps_comments()
     ));
     assert_eq!(
         writable_roots(&file),
-        vec![store_root(&s), "/opt/data".to_string()]
+        [store_roots(&s), vec!["/opt/data".to_string()]].concat()
     );
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(after.contains("network_access = true"), "{after}");
@@ -233,7 +241,7 @@ fn install_codex_keeps_crlf_and_a_missing_last_newline() {
         "{after:?}"
     );
     assert!(!after.ends_with('\n'), "{after:?}");
-    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+    assert_eq!(writable_roots(&file), store_roots(&s));
 }
 
 #[test]
@@ -250,7 +258,7 @@ fn install_codex_skips_a_header_inside_a_string() {
     ));
     let table: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
     assert_eq!(table["notes"].as_str(), Some("[sandbox_workspace_write]\n"));
-    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+    assert_eq!(writable_roots(&file), store_roots(&s));
 }
 
 #[test]
@@ -333,7 +341,7 @@ fn install_codex_adds_the_sandbox_table_when_it_is_missing() {
         &s.root,
         &["hooks", "install", "codex", "--permissions"],
     ));
-    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+    assert_eq!(writable_roots(&file), store_roots(&s));
 
     let before = "model = \"x\"\n\n[features]\nmemories = true\n";
     write(&file, before);
@@ -344,7 +352,7 @@ fn install_codex_adds_the_sandbox_table_when_it_is_missing() {
     ));
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(after.starts_with(before), "{after}");
-    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+    assert_eq!(writable_roots(&file), store_roots(&s));
 }
 
 #[test]
@@ -667,5 +675,36 @@ fn a_new_sandbox_table_keeps_a_missing_last_newline() {
     ));
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(!after.ends_with('\n'), "{after:?}");
-    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+    assert_eq!(writable_roots(&file), store_roots(&s));
+}
+
+#[test]
+fn doctor_warns_when_codex_may_write_the_whole_store() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let file = user_file(&s, ".codex/config.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let quoted = format!("\"{}\", ", store_root(&s));
+    write(
+        &file,
+        &text.replacen(
+            "writable_roots = [",
+            &format!("writable_roots = [{quoted}"),
+            1,
+        ),
+    );
+
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains(&format!(
+            "codex permissions: writable_roots holds the store {}, so Codex can write the vault. Remove it from",
+            store_root(&s)
+        )),
+        "{doctor}"
+    );
 }

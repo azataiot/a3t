@@ -61,6 +61,15 @@ impl Places {
     fn store_text(&self) -> std::result::Result<&str, String> {
         exact(&self.store)
     }
+
+    // A grant of the whole store reaches the vault, so Codex gets each
+    // folder that agents write in.
+    fn codex_roots(&self) -> std::result::Result<Vec<String>, String> {
+        crate::home::AGENT_FOLDERS
+            .iter()
+            .map(|f| exact(&self.store.join(f)).map(String::from))
+            .collect()
+    }
 }
 
 // A path that is not UTF-8 shows as lossy text, which can name another
@@ -92,8 +101,8 @@ pub fn plan(edits: &mut Edits, home: &Home, agent: Agent, user_home: &Path) -> R
             changed |= edits.apply(&files[0], &|text| claude::updated(text, &places))?;
         }
         Agent::Codex => {
-            let root = places.store_text().map_err(Error::new)?;
-            changed |= edits.apply(&files[0], &|text| codex::config_updated(text, root))?;
+            let roots = places.codex_roots().map_err(Error::new)?;
+            changed |= edits.apply(&files[0], &|text| codex::config_updated(text, &roots))?;
             changed |= edits.apply(&files[1], &codex::rules_updated)?;
         }
         Agent::Agy | Agent::Grok => {
@@ -125,13 +134,24 @@ pub fn doctor_lines(home: &Home, user_home: &Path) -> Vec<String> {
             let files = files(agent, user_home);
             let groups: Vec<(&str, bool)> = match agent {
                 Agent::Claude => claude::present(&read(&files[0]), &places),
-                Agent::Codex => {
-                    codex::present(&read(&files[0]), &read(&files[1]), places.store_text().ok())
-                }
+                Agent::Codex => codex::present(
+                    &read(&files[0]),
+                    &read(&files[1]),
+                    places.codex_roots().ok().as_deref(),
+                ),
                 Agent::Agy | Agent::Grok => return None,
             };
-            let missing: Vec<&str> = groups.iter().filter(|g| !g.1).map(|g| g.0).collect();
             let name = agent.name();
+            if agent == Agent::Codex
+                && let Ok(store) = places.store_text()
+                && codex::holds(&read(&files[0]), store)
+            {
+                return Some(format!(
+                    "{name} permissions: writable_roots holds the store {store}, so Codex can write the vault. Remove it from {}",
+                    files[0].display()
+                ));
+            }
+            let missing: Vec<&str> = groups.iter().filter(|g| !g.1).map(|g| g.0).collect();
             Some(if missing.is_empty() {
                 let all: Vec<&str> = groups.iter().map(|g| g.0).collect();
                 format!("{name} permissions: {}", all.join(", "))

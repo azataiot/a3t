@@ -131,17 +131,16 @@ fn edit_at(lines: &Lines, h: usize, quoted: &str, empty: bool, newline: &str) ->
 
 // The file is edited as text, so the owner's comments, order and line ends
 // stay. A parse of the result must show that only the list changed.
-pub fn config_updated(text: &str, root: &str) -> Result<String, String> {
+pub fn config_updated(text: &str, wanted: &[String]) -> Result<String, String> {
     let before = parsed(text)?;
     let current = roots(&before)?;
-    if current
-        .as_ref()
-        .is_some_and(|r| r.iter().any(|x| x == root))
-    {
+    let present = current.clone().unwrap_or_default();
+    let new: Vec<&String> = wanted.iter().filter(|w| !present.contains(w)).collect();
+    if new.is_empty() {
         return Ok(text.to_string());
     }
-    let mut all = vec![root.to_string()];
-    all.extend(current.clone().unwrap_or_default());
+    let mut all: Vec<String> = new.iter().map(|w| w.to_string()).collect();
+    all.extend(present);
     let mut expected = before;
     expected
         .entry(TABLE)
@@ -153,7 +152,11 @@ pub fn config_updated(text: &str, root: &str) -> Result<String, String> {
             Value::Array(all.into_iter().map(Value::String).collect()),
         );
 
-    let quoted = Value::String(root.to_string()).to_string();
+    let quoted = new
+        .iter()
+        .map(|w| Value::String(w.to_string()).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let lines = split(text);
     let candidates: Vec<Lines> = match &current {
@@ -187,16 +190,28 @@ pub fn config_updated(text: &str, root: &str) -> Result<String, String> {
         .map(join)
         .find(|new| parsed(new).ok().as_ref() == Some(&expected))
         .ok_or(format!(
-            "no edit of {TABLE}.{KEY} changes only that list, so add {root} by hand"
+            "no edit of {TABLE}.{KEY} changes only that list, so add {quoted} by hand"
         ))
 }
 
-pub fn present(config: &str, rules_text: &str, root: Option<&str>) -> Vec<(&'static str, bool)> {
-    let store = root.is_some_and(|root| {
-        parsed(config)
-            .ok()
-            .and_then(|t| roots(&t).ok().flatten())
-            .is_some_and(|r| r.iter().any(|x| x == root))
-    });
+fn listed(config: &str) -> Vec<String> {
+    parsed(config)
+        .ok()
+        .and_then(|t| roots(&t).ok().flatten())
+        .unwrap_or_default()
+}
+
+/// Tells whether the list of writable roots holds `root` itself.
+pub fn holds(config: &str, root: &str) -> bool {
+    listed(config).iter().any(|x| x == root)
+}
+
+pub fn present(
+    config: &str,
+    rules_text: &str,
+    wanted: Option<&[String]>,
+) -> Vec<(&'static str, bool)> {
+    let listed = listed(config);
+    let store = wanted.is_some_and(|w| w.iter().all(|x| listed.contains(x)));
     vec![("store", store), ("az", rules_text == rules())]
 }

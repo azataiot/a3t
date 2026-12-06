@@ -2,6 +2,9 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// The store folders that agents write in. The vault and the files of this
+/// machine are not in the list.
+pub const AGENT_FOLDERS: [&str; 4] = ["projects", "user", "skills", "memory"];
 pub const PROJECT_FOLDERS: [&str; 5] = ["docs", "sheets", "pages", "skills", "memory"];
 // Each project's folder for files that stay on one machine. Git ignores it,
 // and sync never stages it, also when a changed ignore lets it in.
