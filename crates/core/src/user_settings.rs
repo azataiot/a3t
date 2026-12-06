@@ -209,9 +209,9 @@ impl UserSettings {
         }
         let path = file()?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::fs_util::ensure_private_dir(parent)?;
         }
-        std::fs::write(&path, after)?;
+        crate::fs_util::write_atomic(&path, after.as_bytes(), Some(0o600), true)?;
         Ok(Some(path))
     }
 }

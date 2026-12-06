@@ -432,7 +432,7 @@ fn stored_digest(identity: &age::pq::Identity, item: &Path) -> Result<Option<Vec
     match current(item)? {
         Some(v) if v.kind == Kind::Value => {
             match crypto::open(identity, &std::fs::read(item.join(&v.file))?)? {
-                Payload::Value(bytes) => Ok(Some(Sha256::digest(&bytes).to_vec())),
+                Payload::Value(bytes) => Ok(Some(Sha256::digest(bytes.as_slice()).to_vec())),
                 Payload::File { .. } => Ok(None),
             }
         }
@@ -502,7 +502,7 @@ pub fn import(
             home,
             layer,
             name,
-            &Payload::Value(value.as_bytes().to_vec()),
+            &Payload::value(value.as_bytes().to_vec()),
             machine,
         )?;
     }

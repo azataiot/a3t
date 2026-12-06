@@ -4,7 +4,7 @@ use crate::{Error, Home, Result, git};
 use age::pq::{Identity, Recipient};
 use age::secrecy::ExposeSecret;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
@@ -57,7 +57,7 @@ pub fn recipients(vault: &Path) -> Result<Vec<Recipient>> {
 pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
     let vault = vault_of(home)?;
     let dir = config_dir()?;
-    ensure_private_dir(&dir)?;
+    crate::fs_util::ensure_private_dir(&dir)?;
     let mut report = Vec::new();
 
     let path = identity_path()?;
@@ -147,7 +147,7 @@ pub fn approve(home: &Home, machine: &str, expected_fingerprint: &str) -> Result
             pending.fingerprint
         )));
     }
-    ensure_private_dir(&config_dir()?)?;
+    crate::fs_util::ensure_private_dir(&config_dir()?)?;
     add_line(&approved_signers_path()?, &pending.line, &pending.line)?;
     Ok(format!(
         "approved {machine} ({}): its vault commits are now trusted on this machine",
@@ -213,9 +213,9 @@ pub fn recovery(home: &Home) -> Result<Vec<String>> {
     let stored = Identity::from_str(read_recovery()?.trim())
         .map_err(|e| Error::new(format!("the stored recovery key does not parse: {e}")))?;
     let probe = b"a3t recovery check".to_vec();
-    let sealed = crypto::seal(&recipients(&vault)?, &Payload::Value(probe.clone()))?;
+    let sealed = crypto::seal(&recipients(&vault)?, &Payload::value(probe.clone()))?;
     match crypto::open(&stored, &sealed)? {
-        Payload::Value(bytes) if bytes == probe => {}
+        Payload::Value(bytes) if bytes.as_slice() == probe.as_slice() => {}
         _ => return Err(Error::new("the recovery key failed its test decrypt")),
     }
     Ok(vec![
@@ -298,15 +298,6 @@ fn add_line(path: &Path, needle: &str, line: &str) -> Result<bool> {
     }
     writeln!(file, "{line}")?;
     Ok(true)
-}
-
-fn ensure_private_dir(dir: &Path) -> Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    Ok(())
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {

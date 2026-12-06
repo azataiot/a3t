@@ -147,14 +147,13 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
         SecretsAction::Set { name, target, file } => {
             let layer = layer(cwd, &target)?;
             let payload = match file {
-                Some(path) => Payload::File {
-                    name: path
-                        .file_name()
+                Some(path) => Payload::file(
+                    path.file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .ok_or_else(|| Error::new("--file needs a file path"))?,
-                    bytes: std::fs::read(&path)?,
-                },
-                None => Payload::Value(read_value(&name)?),
+                    std::fs::read(&path)?,
+                ),
+                None => Payload::value(read_value(&name)?),
             };
             vec![store::set(home, &layer, &name, &payload, &machine()?)?].into()
         }

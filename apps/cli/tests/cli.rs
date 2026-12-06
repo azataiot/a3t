@@ -3198,3 +3198,40 @@ fn a_sync_sends_a_branch_that_the_remote_lost_while_a_branch_with_the_same_end_s
         s.git(&home, &["rev-parse", "HEAD"])
     );
 }
+
+#[test]
+fn setup_owner_creates_private_config_dir_and_refuses_symlink_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let config_dir = s.root.join("fresh-config");
+    let mut cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "alpha",
+        &s.root,
+        &["setup", "--owner", "sam"],
+    );
+    cmd.env("A3T_CONFIG_DIR", &config_dir);
+    assert_ok(&cmd.output().unwrap());
+
+    let dir_mode = std::fs::metadata(&config_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700, "config dir mode was {dir_mode:o}");
+    let file = config_dir.join("config.toml");
+    let file_mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(file_mode, 0o600, "config.toml mode was {file_mode:o}");
+
+    // Symlinked config.toml must be refused instead of overwritten.
+    let outside = s.root.join("outside.toml");
+    write(&outside, "keep = true\n");
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let mut cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "alpha",
+        &s.root,
+        &["setup", "--owner", "alex"],
+    );
+    cmd.env("A3T_CONFIG_DIR", &config_dir);
+    assert!(!cmd.output().unwrap().status.success());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep = true\n");
+}
