@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "a3t-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "a3t-core",
  "age",
@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "a3t-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "age",
  "libc",
