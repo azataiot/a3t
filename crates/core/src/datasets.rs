@@ -199,25 +199,45 @@ pub fn list(home: &Home, project: &str) -> Result<Listing> {
 // Follows symlinks, as the hub client does for linked files, so a link whose
 // target is gone counts as a missing copy. A push refuses linked folders.
 pub fn measure(path: &Path) -> Result<(u64, u64)> {
+    let mut seen = std::collections::HashSet::new();
+    measure_in(path, &mut seen)
+}
+
+fn measure_in(path: &Path, seen: &mut std::collections::HashSet<(u64, u64)>) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path)?;
     if meta.is_file() {
         return Ok((1, meta.len()));
     }
-    let mut files = 0;
-    let mut bytes = 0;
-    for entry in std::fs::read_dir(path)? {
-        let path = entry?.path();
-        let meta = std::fs::metadata(&path)?;
-        if meta.is_dir() {
-            let (f, b) = measure(&path)?;
-            files += f;
-            bytes += b;
-        } else if meta.is_file() {
-            files += 1;
-            bytes += meta.len();
-        }
+    if !meta.is_dir() {
+        return Ok((0, 0));
     }
-    Ok((files, bytes))
+    let id = (meta.dev(), meta.ino());
+    if !seen.insert(id) {
+        return Err(Error::new(format!(
+            "{} contains a cyclic symlink",
+            path.display()
+        )));
+    }
+    let res = (|| -> Result<(u64, u64)> {
+        let mut files = 0;
+        let mut bytes = 0;
+        for entry in std::fs::read_dir(path)? {
+            let path = entry?.path();
+            let meta = std::fs::metadata(&path)?;
+            if meta.is_dir() {
+                let (f, b) = measure_in(&path, seen)?;
+                files += f;
+                bytes += b;
+            } else if meta.is_file() {
+                files += 1;
+                bytes += meta.len();
+            }
+        }
+        Ok((files, bytes))
+    })();
+    seen.remove(&id);
+    res
 }
 
 // The hub client lists a folder with a glob that does not descend into a
@@ -502,21 +522,6 @@ pub fn push(
     check_kind(&kind)?;
     let machine = home.settings()?.machine;
     let source = std::path::absolute(source)?;
-    let in_doc = KeepArg {
-        path: doc_file(home, &source),
-        note: None,
-        any: false,
-    };
-    let keep = match (&keep.path, &keep.note, &in_doc.path) {
-        (None, None, Some(_)) => &in_doc,
-        _ => keep,
-    };
-    let keep = keep_record(keep, &machine, hub, Some(&source))?;
-    let repo = existing
-        .as_ref()
-        .map(|d| d.repo.clone())
-        .unwrap_or_else(|| repo_for(&hub.namespace, project, name));
-    check_repo(&repo, existing.is_none().then_some(hub.namespace.as_str()))?;
     if !source.exists() {
         return Err(Error::new(format!("{} does not exist", source.display())));
     }
@@ -541,6 +546,21 @@ pub fn push(
         }
         Some(file)
     };
+    let in_doc = KeepArg {
+        path: doc_file(home, &source),
+        note: None,
+        any: false,
+    };
+    let keep = match (&keep.path, &keep.note, &in_doc.path) {
+        (None, None, Some(_)) => &in_doc,
+        _ => keep,
+    };
+    let keep = keep_record(keep, &machine, hub, Some(&source))?;
+    let repo = existing
+        .as_ref()
+        .map(|d| d.repo.clone())
+        .unwrap_or_else(|| repo_for(&hub.namespace, project, name));
+    check_repo(&repo, existing.is_none().then_some(hub.namespace.as_str()))?;
     let before = head(hub, &kind, &repo)?;
     // A push mirrors into the repo, so it never takes over one this project
     // has not recorded, such as another project's repo of the same name.
@@ -822,4 +842,25 @@ pub fn pull(
         &d.revision[..12],
         target.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::measure;
+
+    #[test]
+    fn measure_rejects_cyclic_symlink_without_stack_overflow() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-dataset-cycle-{}",
+            crate::fs_util::unique_tag()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("data.bin"), b"abc").unwrap();
+        std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
+
+        let err = measure(&root).unwrap_err();
+        assert!(err.to_string().contains("cyclic symlink"), "got: {err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

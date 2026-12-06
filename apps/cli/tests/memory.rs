@@ -588,3 +588,79 @@ fn review_round_two_holes_are_closed() {
     std::fs::remove_file(grok.join("global/.gitignore")).unwrap();
     assert_ok(&s.az("alpha", &s.root, &["sync"]));
 }
+
+#[test]
+fn codex_source_change_protects_existing_store_copy_until_relinked() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = myapp(&s, "alpha", "work");
+    let home = s.a3t_home("alpha");
+
+    let default_codex = agent_home(&s).join(".codex/memories");
+    write(&default_codex.join("MEMORY.md"), "# original\n");
+    write(&default_codex.join("old.md"), "# keep me\n");
+    assert_ok(&s.az("alpha", &repo, &["memory", "link", "codex"]));
+    assert_eq!(
+        std::fs::read_to_string(home.join("memory/codex/alpha/old.md")).unwrap(),
+        "# keep me\n"
+    );
+
+    // Point CODEX_HOME to a different folder with only MEMORY.md (passes shrink guard).
+    let alt_codex_home = s.root.join("alt-codex-home");
+    write(&alt_codex_home.join("memories/MEMORY.md"), "# alternate\n");
+
+    let mut sync_cmd = s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, &["sync"]);
+    sync_cmd.env("CODEX_HOME", &alt_codex_home);
+    let out = sync_cmd.output().unwrap();
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("skipped"),
+        "expected sync to skip changed Codex source, got: {}",
+        stdout(&out)
+    );
+    assert!(
+        home.join("memory/codex/alpha/old.md").is_file(),
+        "store copy must be preserved when CODEX_HOME changes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("memory/codex/alpha/MEMORY.md")).unwrap(),
+        "# original\n"
+    );
+
+    // Also simulate a pre-upgrade config without memory_copy_source: sync must still skip.
+    let cfg_path = home.join("config.toml");
+    let cfg_text = std::fs::read_to_string(&cfg_path).unwrap();
+    let mut legacy_cfg = String::new();
+    let mut skipping = false;
+    for line in cfg_text.lines() {
+        if line.starts_with('[') {
+            skipping = line == "[memory_copy_source]";
+        }
+        if !skipping {
+            legacy_cfg.push_str(line);
+            legacy_cfg.push('\n');
+        }
+    }
+    std::fs::write(&cfg_path, legacy_cfg).unwrap();
+    let mut legacy_sync = s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, &["sync"]);
+    legacy_sync.env("CODEX_HOME", &alt_codex_home);
+    let out = legacy_sync.output().unwrap();
+    assert_ok(&out);
+    assert!(stdout(&out).contains("skipped"), "{}", stdout(&out));
+    assert!(home.join("memory/codex/alpha/old.md").is_file());
+
+    // Explicit `memory link codex` switches to the new source.
+    let mut link_cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "alpha",
+        &repo,
+        &["memory", "link", "codex"],
+    );
+    link_cmd.env("CODEX_HOME", &alt_codex_home);
+    assert_ok(&link_cmd.output().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(home.join("memory/codex/alpha/MEMORY.md")).unwrap(),
+        "# alternate\n"
+    );
+    assert!(!home.join("memory/codex/alpha/old.md").exists());
+}

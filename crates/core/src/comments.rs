@@ -506,6 +506,56 @@ pub fn add(dir: &Path, id: &str, author: &str, quote: &str, body: &str) -> Resul
     add_anchored(dir, id, author, quote, body, Anchor::default())
 }
 
+fn lock_dir(dir: &Path) -> Result<std::fs::File> {
+    refuse_linked_dir(dir)?;
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::File::open(dir)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn dir_missing(dir: &Path) -> Result<bool> {
+    refuse_linked_dir(dir)?;
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(Error::io(dir, e)),
+    }
+}
+
+fn check_existing_comment(path: &Path, id: &str, body: &str, anchor: &Anchor) -> Result<String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| Error::io(path, e))?;
+    if !meta.is_file() {
+        return Err(Error::new(format!(
+            "{} is not a comment file",
+            path.display()
+        )));
+    }
+    let same = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Event>(&t).ok())
+        .is_some_and(|e| {
+            matches!(
+                e,
+                Event::Comment {
+                    body: ref b,
+                    ref ui_target,
+                    ..
+                } if b == body && ui_target == &anchor.ui_target
+            )
+        });
+    if same {
+        return Ok(id.to_string());
+    }
+    Err(if anchor.ui_target.is_some() {
+        Error::conflict("this submission id already belongs to another note or target")
+    } else {
+        Error::invalid(
+            "this form was already sent with another text: reload the page and write the comment again",
+        )
+    })
+}
+
 pub fn add_anchored(
     dir: &Path,
     id: &str,
@@ -518,52 +568,32 @@ pub fn add_anchored(
     if body.trim().is_empty() {
         return Err(Error::invalid("a comment needs a text"));
     }
-    refuse_linked_dir(dir)?;
+    let anchor = anchor.normalized();
+    let _lock = lock_dir(dir)?;
     let path = dir.join(format!("{id}.json"));
     // The same id with the same text is a resent form and changes nothing.
     // The same id with another text is a reused form, so it is refused
     // rather than dropped without a word.
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        if !meta.is_file() {
-            return Err(Error::new(format!(
-                "{} is not a comment file",
-                path.display()
-            )));
-        }
-        let same = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Event>(&t).ok())
-            .is_some_and(|e| matches!(e, Event::Comment { body: ref b, ref ui_target, .. } if b == body && ui_target == &anchor.ui_target));
-        if same {
-            return Ok(id.to_string());
-        }
-        return Err(if anchor.ui_target.is_some() {
-            Error::conflict("this submission id already belongs to another note or target")
-        } else {
-            Error::invalid(
-                "this form was already sent with another text: reload the page and write the comment again",
-            )
-        });
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return check_existing_comment(&path, id, body, &anchor);
     }
-    let anchor = anchor.normalized();
-    write_event(
-        dir,
-        &path,
-        &Event::Comment {
-            id: id.to_string(),
-            at: stamp::now(),
-            author: author.to_string(),
-            quote: quote.to_string(),
-            body: body.to_string(),
-            before: anchor.before,
-            after: anchor.after,
-            nth: anchor.nth,
-            section: anchor.section,
-            intent: anchor.intent,
-            ui_target: anchor.ui_target,
-            imported_from: None,
-        },
-    )?;
+    let event = Event::Comment {
+        id: id.to_string(),
+        at: stamp::now(),
+        author: author.to_string(),
+        quote: quote.to_string(),
+        body: body.to_string(),
+        before: anchor.before.clone(),
+        after: anchor.after.clone(),
+        nth: anchor.nth,
+        section: anchor.section.clone(),
+        intent: anchor.intent.clone(),
+        ui_target: anchor.ui_target.clone(),
+        imported_from: None,
+    };
+    if !try_write_event(dir, &path, &event)? {
+        return check_existing_comment(&path, id, body, &anchor);
+    }
     Ok(id.to_string())
 }
 
@@ -580,6 +610,10 @@ pub fn edit(dir: &Path, to: &str, author: &str, body: &str) -> Result<()> {
     if body.trim().is_empty() {
         return Err(Error::new("a comment needs a text"));
     }
+    if dir_missing(dir)? {
+        return Err(Error::new(format!("no comment {to}")));
+    }
+    let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
     let thread = loaded
         .threads
@@ -615,6 +649,10 @@ pub fn edit(dir: &Path, to: &str, author: &str, body: &str) -> Result<()> {
 
 pub fn delete(dir: &Path, to: &str, author: &str) -> Result<()> {
     check_id(to)?;
+    if dir_missing(dir)? {
+        return Err(Error::new(format!("no comment {to}")));
+    }
+    let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
     let thread = loaded
         .threads
@@ -662,6 +700,10 @@ pub fn reply(
             STATUSES.join(", ")
         )));
     }
+    if dir_missing(dir)? {
+        return Err(Error::new(format!("no comment {to}")));
+    }
+    let _lock = lock_dir(dir)?;
     if !load(dir)?.threads.iter().any(|t| t.id == to) {
         return Err(Error::new(format!("no comment {to}")));
     }
@@ -707,6 +749,11 @@ pub fn send_verdict(
             VERDICTS.join(", ")
         )));
     }
+    let note = note.trim();
+    if verdict == "request_changes" && note.is_empty() && dir_missing(dir)? {
+        return Err(Error::invalid("no open comment to send"));
+    }
+    let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
     if let Some(round) = open_round(&loaded) {
         if round.verdict == verdict {
@@ -723,7 +770,6 @@ pub fn send_verdict(
         .filter(|t| t.is_open())
         .map(|t| t.id)
         .collect();
-    let note = note.trim();
     if verdict == "request_changes" && comments.is_empty() && note.is_empty() {
         return Err(Error::invalid("no open comment to send"));
     }
@@ -782,6 +828,7 @@ pub fn answer_question_with_custom(
     if choices.is_empty() && note.is_empty() {
         return Err(Error::new("pick a choice or write a note"));
     }
+    let _lock = lock_dir(dir)?;
     let id = format!("q-{}", &new_id()[2..]);
     let at = stamp::now();
     write_event(
@@ -802,6 +849,10 @@ pub fn answer_question_with_custom(
 
 pub fn answer(dir: &Path, round: &str, author: &str, by: Option<&Detected>) -> Result<()> {
     check_round_id(round)?;
+    if dir_missing(dir)? {
+        return Err(Error::new(format!("no round {round}")));
+    }
+    let _lock = lock_dir(dir)?;
     if !load(dir)?.rounds.iter().any(|r| r.id == round) {
         return Err(Error::new(format!("no round {round}")));
     }
@@ -829,6 +880,17 @@ pub(crate) fn file_tag(author: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect()
+}
+
+fn try_write_event(dir: &Path, path: &Path, event: &impl Serialize) -> Result<bool> {
+    refuse_linked_dir(dir)?;
+    std::fs::create_dir_all(dir)?;
+    let text = serde_json::to_string_pretty(event).map_err(|e| Error::new(e.to_string()))?;
+    match crate::fs_util::create_atomic(path, format!("{text}\n").as_bytes()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) fn write_event(dir: &Path, path: &Path, event: &impl Serialize) -> Result<()> {
@@ -1034,5 +1096,41 @@ mod tests {
         }
         let loaded = load(&dir).unwrap();
         assert_eq!(loaded.threads[0].replies.len(), 8);
+    }
+
+    #[test]
+    fn concurrent_send_verdict_and_add_anchored_stay_idempotent() {
+        let dir = scratch("concurrent-send");
+        let cid = new_id();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let d = dir.clone();
+            let id = cid.clone();
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                add_anchored(&d, &id, "sam", "", "same body", Anchor::default()).unwrap()
+            }));
+        }
+        let added: std::collections::BTreeSet<String> =
+            handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(added.len(), 1);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let d = dir.clone();
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                send_verdict(&d, "sam", "abcdef1234", "request_changes", "").unwrap()
+            }));
+        }
+        let rounds: std::collections::BTreeSet<String> =
+            handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(rounds.len(), 1, "expected 1 round, got {rounds:?}");
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.rounds.len(), 1);
     }
 }

@@ -550,9 +550,8 @@ pub fn find(home: &Home, scope: Scope, name: &str) -> Result<Doc> {
         }
     }
     let path = stored_path(home, &index);
-    let meta = std::fs::read_to_string(&path)
-        .map(|text| frontmatter(&text))
-        .unwrap_or_default();
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+    let meta = frontmatter(&text);
     Ok(Doc {
         name: name.to_string(),
         path,
@@ -1396,6 +1395,184 @@ fn markdown_options() -> pulldown_cmark::Options {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+}
+
+fn gfm_callout_kind(kind: pulldown_cmark::BlockQuoteKind) -> (&'static str, &'static str) {
+    use pulldown_cmark::BlockQuoteKind;
+    match kind {
+        BlockQuoteKind::Note => ("note", "Note"),
+        BlockQuoteKind::Tip => ("tip", "Tip"),
+        BlockQuoteKind::Important => ("important", "Important"),
+        BlockQuoteKind::Warning => ("warning", "Warning"),
+        BlockQuoteKind::Caution => ("caution", "Caution"),
+    }
+}
+
+fn detect_inline_callout<'a>(
+    slice: &[pulldown_cmark::Event<'a>],
+) -> Option<(&'static str, &'static str, Vec<pulldown_cmark::Event<'a>>)> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    if !matches!(slice.first(), Some(Event::Start(Tag::Paragraph))) {
+        return None;
+    }
+    let mut lead = String::new();
+    let mut idx = 1;
+    while idx < slice.len() {
+        if let Event::Text(t) = &slice[idx] {
+            lead.push_str(t);
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    let (cls, label, rest) = callout_kind(&lead)?;
+    let mut body_events = Vec::new();
+    body_events.push(Event::Start(Tag::Paragraph));
+    if !rest.is_empty() {
+        body_events.push(Event::Text(rest.to_string().into()));
+    }
+    if idx < slice.len()
+        && matches!(slice[idx], Event::SoftBreak | Event::HardBreak)
+        && body_events.len() == 1
+    {
+        idx += 1;
+    }
+    if body_events.len() == 1 && matches!(slice.get(idx), Some(Event::End(TagEnd::Paragraph))) {
+        body_events.clear();
+        idx += 1;
+    }
+    body_events.extend(slice[idx..].iter().cloned());
+    Some((cls, label, body_events))
+}
+
+const MAX_CALLOUT_DEPTH: usize = 16;
+
+fn allocate_heading_id(base: &str, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn transform_events<'a>(
+    raw_events: &[pulldown_cmark::Event<'a>],
+    headings: &mut Vec<Heading>,
+    used_heading_ids: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> Vec<pulldown_cmark::Event<'a>> {
+    use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd, html};
+    use pulldown_cmark_escape::escape_html;
+
+    let mut final_events: Vec<Event<'a>> = Vec::with_capacity(raw_events.len());
+    let mut i = 0;
+
+    while i < raw_events.len() {
+        match &raw_events[i] {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let level_num = *level as u8;
+                let mut inner = Vec::new();
+                let mut plain = String::new();
+                i += 1;
+                while i < raw_events.len() {
+                    if matches!(raw_events[i], Event::End(TagEnd::Heading(_))) {
+                        i += 1;
+                        break;
+                    }
+                    match &raw_events[i] {
+                        Event::Text(t) | Event::Code(t) => plain.push_str(t),
+                        Event::SoftBreak | Event::HardBreak => plain.push(' '),
+                        _ => {}
+                    }
+                    inner.push(raw_events[i].clone());
+                    i += 1;
+                }
+                let id = allocate_heading_id(&slugify(&plain), used_heading_ids);
+                let mut inner_html = String::new();
+                html::push_html(&mut inner_html, inner.into_iter());
+                let mut open = String::new();
+                open.push_str(&format!("<h{level_num} id=\""));
+                let _ = escape_html(&mut open, &id);
+                open.push_str("\">");
+                open.push_str(&inner_html);
+                open.push_str(&format!("</h{level_num}>\n"));
+                headings.push(Heading {
+                    level: level_num,
+                    id,
+                    text: plain.trim().to_string(),
+                });
+                final_events.push(Event::Html(open.into()));
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let info = match kind {
+                    CodeBlockKind::Fenced(info) => info.to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                let mut code = String::new();
+                i += 1;
+                while i < raw_events.len() {
+                    if matches!(raw_events[i], Event::End(TagEnd::CodeBlock)) {
+                        i += 1;
+                        break;
+                    }
+                    if let Event::Text(t) = &raw_events[i] {
+                        code.push_str(t);
+                    }
+                    i += 1;
+                }
+                let block_html = crate::highlight::render_code_block(&info, &code);
+                final_events.push(Event::Html(block_html.into()));
+            }
+            Event::Start(Tag::BlockQuote(kind)) if depth < MAX_CALLOUT_DEPTH => {
+                let mut bq_depth = 1;
+                let mut end = i + 1;
+                while end < raw_events.len() && bq_depth > 0 {
+                    match raw_events[end] {
+                        Event::Start(Tag::BlockQuote(_)) => bq_depth += 1,
+                        Event::End(TagEnd::BlockQuote(_)) => bq_depth -= 1,
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                let slice = &raw_events[i + 1..end - 1];
+                let detected = if let Some(kind) = kind {
+                    let (cls, label) = gfm_callout_kind(*kind);
+                    Some((cls, label, slice.to_vec()))
+                } else {
+                    detect_inline_callout(slice)
+                };
+                if let Some((cls, label, body_events)) = detected {
+                    let transformed =
+                        transform_events(&body_events, headings, used_heading_ids, depth + 1);
+                    final_events.push(Event::Html(
+                        format!(
+                            "<div class=\"callout callout-{cls}\"><p class=\"callout-title\">{label}</p>"
+                        )
+                        .into(),
+                    ));
+                    final_events.extend(transformed);
+                    final_events.push(Event::Html("</div>\n".into()));
+                    i = end;
+                } else {
+                    final_events.push(raw_events[i].clone());
+                    i += 1;
+                }
+            }
+            _ => {
+                final_events.push(raw_events[i].clone());
+                i += 1;
+            }
+        }
+    }
+
+    final_events
 }
 
 fn render_body(
@@ -1404,8 +1581,7 @@ fn render_body(
     doc: &Doc,
     parse_questions: bool,
 ) -> RenderedDoc {
-    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd, html};
-    use pulldown_cmark_escape::escape_html;
+    use pulldown_cmark::{Event, Parser, Tag, html};
 
     let (processed, questions) = if parse_questions {
         let parsed = extract_questions(markdown_body, 0);
@@ -1452,117 +1628,8 @@ fn render_body(
         .collect();
 
     let mut headings = Vec::new();
-    let mut slug_counts = std::collections::HashMap::new();
-    let mut final_events: Vec<Event<'_>> = Vec::with_capacity(raw_events.len());
-    let mut i = 0;
-
-    while i < raw_events.len() {
-        match &raw_events[i] {
-            Event::Start(Tag::Heading { level, .. }) => {
-                let level_num = *level as u8;
-                let mut inner = Vec::new();
-                let mut plain = String::new();
-                i += 1;
-                while i < raw_events.len() {
-                    if matches!(raw_events[i], Event::End(TagEnd::Heading(_))) {
-                        i += 1;
-                        break;
-                    }
-                    match &raw_events[i] {
-                        Event::Text(t) | Event::Code(t) => plain.push_str(t),
-                        Event::SoftBreak | Event::HardBreak => plain.push(' '),
-                        _ => {}
-                    }
-                    inner.push(raw_events[i].clone());
-                    i += 1;
-                }
-                let id = unique_slug(&slugify(&plain), &mut slug_counts);
-                let mut inner_html = String::new();
-                html::push_html(&mut inner_html, inner.into_iter());
-                let mut open = String::new();
-                open.push_str(&format!("<h{level_num} id=\""));
-                let _ = escape_html(&mut open, &id);
-                open.push_str("\">");
-                open.push_str(&inner_html);
-                open.push_str(&format!("</h{level_num}>\n"));
-                headings.push(Heading {
-                    level: level_num,
-                    id,
-                    text: plain.trim().to_string(),
-                });
-                final_events.push(Event::Html(open.into()));
-            }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                let info = match kind {
-                    CodeBlockKind::Fenced(info) => info.to_string(),
-                    CodeBlockKind::Indented => String::new(),
-                };
-                let mut code = String::new();
-                i += 1;
-                while i < raw_events.len() {
-                    if matches!(raw_events[i], Event::End(TagEnd::CodeBlock)) {
-                        i += 1;
-                        break;
-                    }
-                    if let Event::Text(t) = &raw_events[i] {
-                        code.push_str(t);
-                    }
-                    i += 1;
-                }
-                let block_html = crate::highlight::render_code_block(&info, &code);
-                final_events.push(Event::Html(block_html.into()));
-            }
-            Event::Start(Tag::BlockQuote(_)) => {
-                // Check if this blockquote starts with a GFM callout marker.
-                let mut depth = 1;
-                let mut end = i + 1;
-                while end < raw_events.len() && depth > 0 {
-                    match raw_events[end] {
-                        Event::Start(Tag::BlockQuote(_)) => depth += 1,
-                        Event::End(TagEnd::BlockQuote(_)) => depth -= 1,
-                        _ => {}
-                    }
-                    end += 1;
-                }
-                let slice = &raw_events[i + 1..end - 1];
-                let detected = match slice {
-                    [Event::Start(Tag::Paragraph), Event::Text(t), ..] => {
-                        callout_kind(t).map(|(c, l, r)| (c, l, r.to_string()))
-                    }
-                    _ => None,
-                };
-                if let Some((cls, label, rest)) = detected {
-                    let mut body_events = Vec::new();
-                    body_events.push(Event::Start(Tag::Paragraph));
-                    if !rest.is_empty() {
-                        body_events.push(Event::Text(rest.into()));
-                    }
-                    let mut start_rest = 2;
-                    if start_rest < slice.len()
-                        && matches!(slice[start_rest], Event::SoftBreak | Event::HardBreak)
-                        && body_events.len() == 1
-                    {
-                        start_rest += 1;
-                    }
-                    body_events.extend(slice[start_rest..].iter().cloned());
-                    let mut inner_html = String::new();
-                    html::push_html(&mut inner_html, body_events.into_iter());
-                    let callout = format!(
-                        "<div class=\"callout callout-{cls}\"><p class=\"callout-title\">{label}</p>{inner_html}</div>\n"
-                    );
-                    final_events.push(Event::Html(callout.into()));
-                    i = end;
-                } else {
-                    final_events.push(raw_events[i].clone());
-                    i += 1;
-                }
-            }
-            _ => {
-                final_events.push(raw_events[i].clone());
-                i += 1;
-            }
-        }
-    }
+    let mut used_heading_ids = std::collections::HashSet::new();
+    let final_events = transform_events(&raw_events, &mut headings, &mut used_heading_ids, 0);
 
     let mut out = String::new();
     html::push_html(&mut out, final_events.into_iter());
@@ -1589,14 +1656,14 @@ pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
         return Err(Error::new("the doc is a symlink"));
     }
     let text = std::fs::read_to_string(&doc.path)?;
-    let Some(rest) = text.strip_prefix("---\n") else {
+    let Some((fm, after)) = split_frontmatter(&text) else {
         return Ok(false);
     };
-    let Some(end) = rest.find("\n---") else {
-        return Ok(false);
+    let eol = if text.starts_with("---\r\n") {
+        "\r\n"
+    } else {
+        "\n"
     };
-    let fm = &rest[..end];
-    let tail = &rest[end..];
     let mut changed = false;
     let mut out_lines = Vec::new();
     for line in fm.lines() {
@@ -1604,7 +1671,7 @@ pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
             && !key.starts_with(' ')
             && key.trim() == "status"
         {
-            let cur = value.trim().trim_matches('"');
+            let cur = strip_quotes(value.trim());
             if matches!(cur, "draft" | "awaiting_approval") {
                 out_lines.push(format!("status: {new_status}"));
                 changed = true;
@@ -1616,7 +1683,12 @@ pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
     if !changed {
         return Ok(false);
     }
-    let updated = format!("---\n{}{tail}", out_lines.join("\n"));
+    let closing = if after.is_empty() && !text.ends_with('\n') {
+        format!("{eol}---")
+    } else {
+        format!("{eol}---{eol}")
+    };
+    let updated = format!("---{eol}{}{closing}{after}", out_lines.join(eol));
     write_atomic(&doc.path, &updated)?;
     Ok(true)
 }
@@ -2304,5 +2376,130 @@ mod tests {
         }
         let parent = Route::parse("/p/myapp/../x").unwrap_err().to_string();
         assert!(parent.contains("\"..\""), "{parent}");
+    }
+
+    #[test]
+    fn set_status_if_in_review_handles_crlf_and_single_quotes() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-docs-status-{}", crate::fs_util::unique_tag()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("index.md");
+        std::fs::write(
+            &path,
+            "---\r\ntitle: 'Plan'\r\nstatus: 'draft'\r\n---\r\nBody\r\n",
+        )
+        .unwrap();
+        let doc = Doc {
+            name: "plan".to_string(),
+            path: path.clone(),
+            meta: BTreeMap::new(),
+        };
+        assert!(set_status_if_in_review(&doc, "approved").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("status: approved"), "got: {after:?}");
+        assert!(after.contains("\r\nBody\r\n"), "got: {after:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn callout_highlights_code_blocks_and_slugs_headings() {
+        let doc = Doc {
+            name: "plan".to_string(),
+            path: PathBuf::from("/tmp/plan/index.md"),
+            meta: BTreeMap::new(),
+        };
+        let md =
+            "> [!NOTE]\n> Watch out.\n>\n> ### Inner Heading\n>\n> ```rust\n> let x = 1;\n> ```\n";
+        let rendered = render_rich(md, "/p/myapp/docs", &doc);
+        assert!(
+            rendered.html.contains("callout-note"),
+            "missing callout wrapper: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains("id=\"inner-heading\""),
+            "missing heading slug in callout: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains("code-block"),
+            "missing highlighted code block in callout: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.headings.iter().any(|h| h.id == "inner-heading"),
+            "missing callout heading in toc: {:?}",
+            rendered.headings
+        );
+
+        let spaced = render_rich(
+            ">  [!NOTE]\n>\n> Body after blank line.\n",
+            "/p/myapp/docs",
+            &doc,
+        );
+        assert!(spaced.html.contains("callout-note"), "{}", spaced.html);
+        assert!(
+            !spaced.html.contains("<p></p>"),
+            "unexpected empty paragraph: {}",
+            spaced.html
+        );
+    }
+
+    #[test]
+    fn callout_keeps_footnote_numbering_reserves_heading_ids_and_bounds_depth() {
+        let doc = Doc {
+            name: "plan".to_string(),
+            path: PathBuf::from("/tmp/plan/index.md"),
+            meta: BTreeMap::new(),
+        };
+
+        // Footnote numbering stays in the document-wide stream.
+        let footnotes =
+            "Intro[^a]\n\n> [!NOTE]\n> Body[^b]\n\n[^a]: Intro note.\n[^b]: Body note.\n";
+        let rendered = render_rich(footnotes, "/p/myapp/docs", &doc);
+        assert!(rendered.html.contains("callout-note"), "{}", rendered.html);
+        assert!(
+            rendered.html.contains("<a href=\"#b\">2</a>"),
+            "callout footnote should be numbered 2, got: {}",
+            rendered.html
+        );
+
+        // Generated heading IDs are reserved so later headings never collide.
+        let headings_md = "# Topic\n\n> [!NOTE]\n> ## Topic\n\n## Topic-2\n";
+        let rendered = render_rich(headings_md, "/p/myapp/docs", &doc);
+        let ids: Vec<&str> = rendered.headings.iter().map(|h| h.id.as_str()).collect();
+        let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), 3, "ids: {ids:?}");
+        assert_eq!(unique.len(), 3, "duplicate heading ids: {ids:?}");
+
+        // Deeply nested callouts stay bounded without overflowing the stack.
+        let mut deep = String::new();
+        for level in 1..=128 {
+            deep.push_str(&"> ".repeat(level));
+            deep.push_str("[!NOTE]\n");
+        }
+        deep.push_str(&"> ".repeat(128));
+        deep.push_str("Leaf text.\n");
+        let rendered = render_rich(&deep, "/p/myapp/docs", &doc);
+        assert!(rendered.html.contains("Leaf text."), "{}", rendered.html);
+    }
+
+    #[test]
+    fn find_returns_error_on_unreadable_index() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "a3t-docs-find-err-{}",
+            crate::fs_util::unique_tag()
+        ));
+        let home = Home { root: root.clone() };
+        let index = root.join("projects/myapp/docs/plan/index.md");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, "---\ntitle: Plan\n---\n").unwrap();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let res = find(&home, Scope::Project("myapp"), "plan");
+        let _ = std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(res.is_err(), "unreadable index.md must return an error");
     }
 }

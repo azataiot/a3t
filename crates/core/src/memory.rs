@@ -45,11 +45,12 @@ pub fn native(agent: Agent, checkout: Option<&Path>) -> Result<PathBuf> {
         Agent::Claude => {
             let checkout =
                 checkout.ok_or_else(|| Error::new("claude memory needs a repo with az.toml"))?;
-            home.join(".claude/projects")
+            crate::home::claude_home(&home)
+                .join("projects")
                 .join(claude_slug(checkout))
                 .join("memory")
         }
-        Agent::Codex => home.join(".codex/memories"),
+        Agent::Codex => crate::home::codex_home(&home).join("memories"),
         Agent::Grok => home.join(".grok/memory-v2"),
     })
 }
@@ -499,6 +500,10 @@ fn copy_key() -> &'static str {
     "memory_copy"
 }
 
+fn copy_source_key() -> &'static str {
+    "memory_copy_source"
+}
+
 fn config_table(home: &Home) -> Result<toml::Table> {
     let text = std::fs::read_to_string(home.config_file())?;
     text.parse::<toml::Table>()
@@ -513,7 +518,17 @@ pub fn copy_registered(home: &Home, agent: Agent) -> bool {
     })
 }
 
-fn register_copy(home: &Home, agent: Agent) -> Result<()> {
+fn registered_copy_source(home: &Home, agent: Agent) -> Option<PathBuf> {
+    config_table(home)
+        .ok()?
+        .get(copy_source_key())?
+        .as_table()?
+        .get(agent.name())?
+        .as_str()
+        .map(PathBuf::from)
+}
+
+fn register_copy(home: &Home, agent: Agent, source: &Path) -> Result<()> {
     let mut table = config_table(home)?;
     let list = table
         .entry(copy_key())
@@ -523,8 +538,17 @@ fn register_copy(home: &Home, agent: Agent) -> Result<()> {
     if !list.iter().any(|v| v.as_str() == Some(agent.name())) {
         list.push(toml::Value::String(agent.name().to_string()));
     }
+    let sources = table
+        .entry(copy_source_key())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| Error::new(format!("{} must be a table", copy_source_key())))?;
+    sources.insert(
+        agent.name().to_string(),
+        toml::Value::String(source.display().to_string()),
+    );
     let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
-    std::fs::write(home.config_file(), text)?;
+    crate::fs_util::write_atomic(&home.config_file(), text.as_bytes(), None, true)?;
     Ok(())
 }
 
@@ -548,6 +572,10 @@ fn stats(dir: &Path, files: &[PathBuf]) -> Vec<Option<(u64, std::time::SystemTim
 // store copy equal to it, deletions included. This machine is the only writer
 // of its own copy. A round that looks wrong is skipped and the copy is kept.
 pub fn copy_one(home: &Home, agent: Agent) -> Result<Copy> {
+    copy_one_inner(home, agent, false)
+}
+
+fn copy_one_inner(home: &Home, agent: Agent, allow_source_switch: bool) -> Result<Copy> {
     let machine = home.settings()?.machine;
     let source = native(agent, None)?;
     let target = store_dir(home, agent, None, &machine)?;
@@ -559,6 +587,27 @@ pub fn copy_one(home: &Home, agent: Agent) -> Result<Copy> {
             "an earlier copy stopped halfway and left a .a3t-old-* folder in {}. Put it back as the store copy or remove it, then sync",
             home.root.display()
         )));
+    }
+    if !allow_source_switch {
+        if let Some(recorded) = registered_copy_source(home, agent) {
+            if recorded != source {
+                return Ok(Copy::Skipped(format!(
+                    "{} differs from the registered source {}. Run `az memory link {}` to switch sources. The store copy is kept",
+                    source.display(),
+                    recorded.display(),
+                    agent.name()
+                )));
+            }
+        } else if agent == Agent::Codex {
+            let default_source = user_home()?.join(".codex/memories");
+            if source != default_source && target.exists() {
+                return Ok(Copy::Skipped(format!(
+                    "{} differs from the earlier default source {}. Run `az memory link codex` to switch sources. The store copy is kept",
+                    source.display(),
+                    default_source.display()
+                )));
+            }
+        }
     }
     if is_link(&source) || !source.join("MEMORY.md").is_file() {
         return Ok(Copy::Skipped(format!(
@@ -654,9 +703,10 @@ pub fn copy_all(home: &Home) -> Result<Vec<String>> {
 
 pub fn link_copy(home: &Home, agent: Agent) -> Result<String> {
     ensure_ignores(home)?;
-    match copy_one(home, agent)? {
+    let source = native(agent, None)?;
+    match copy_one_inner(home, agent, true)? {
         Copy::Done(line) => {
-            register_copy(home, agent)?;
+            register_copy(home, agent, &source)?;
             Ok(format!(
                 "{} memory: {line}. Every `az sync` copies it again",
                 agent.name()
