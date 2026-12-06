@@ -46,7 +46,7 @@ lint = "just lint"
 | `A3T_CONFIG_DIR` | the folder of the key and of your settings, in place of `~/.config/a3t` |
 | `A3T_MACHINE` | the machine name that `az setup` records, in place of the short host name |
 | `A3T_AGENT` | the agent name on replies and hand-off records |
-| `A3T_RELEASE_REPO` | the `owner/name` repository that `az update` reads |
+| `A3T_RELEASE_REPO` | the `owner/name` repository for `az update` (build time in release builds, also run time in debug builds) |
 
 ## Where things live
 

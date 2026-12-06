@@ -140,15 +140,33 @@ fn next_steps(newer: bool) -> &'static str {
 }
 
 fn source() -> Result<String> {
-    let repo = std::env::var("A3T_RELEASE_REPO")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .or_else(|| option_env!("A3T_RELEASE_REPO").map(str::to_string))
-        .filter(|r| !r.is_empty())
+    let runtime = std::env::var("A3T_RELEASE_REPO").ok();
+    source_from(
+        cfg!(debug_assertions),
+        runtime.as_deref(),
+        option_env!("A3T_RELEASE_REPO"),
+    )
+}
+
+fn source_from(
+    allow_runtime: bool,
+    runtime: Option<&str>,
+    compiled: Option<&str>,
+) -> Result<String> {
+    let runtime = allow_runtime
+        .then_some(runtime)
+        .flatten()
+        .filter(|r| !r.is_empty());
+    let repo = runtime
+        .or_else(|| compiled.filter(|r| !r.is_empty()))
         .ok_or_else(|| {
-            Error::new(
-                "this az is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
-            )
+            if allow_runtime {
+                Error::new(
+                    "this az is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
+                )
+            } else {
+                Error::new("this az is a source build: run just update in the checkout")
+            }
         })?;
     let parts: Vec<&str> = repo.split('/').collect();
     if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.starts_with('-')) {
@@ -156,7 +174,7 @@ fn source() -> Result<String> {
             "A3T_RELEASE_REPO must be owner/name, not {repo}"
         )));
     }
-    Ok(repo)
+    Ok(repo.to_string())
 }
 
 fn target() -> Result<&'static str> {
@@ -360,4 +378,22 @@ fn unpack(archive: &[u8], scratch: &Path, name: &str) -> Result<PathBuf> {
         )));
     }
     Ok(fresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_from;
+
+    #[test]
+    fn release_builds_ignore_runtime_release_repo_override() {
+        assert_eq!(
+            source_from(false, Some("other/repo"), Some("owner/app")).unwrap(),
+            "owner/app"
+        );
+        assert!(source_from(false, Some("other/repo"), None).is_err());
+        assert_eq!(
+            source_from(true, Some("acme/myapp"), None).unwrap(),
+            "acme/myapp"
+        );
+    }
 }

@@ -5,6 +5,14 @@ use std::path::{Path, PathBuf};
 
 pub const MESSAGE: &str = "a3t guard: this call names an a3t key or a decrypted secret, so it is refused. Use `az secrets run -- <command>` to pass secrets to a command.";
 
+fn home_tilde_needle(config: &Path, home: &Path) -> Option<String> {
+    let rest = config.strip_prefix(home).ok()?;
+    if rest.as_os_str().is_empty() {
+        return Some("~".to_string());
+    }
+    Some(format!("~/{}", rest.display()))
+}
+
 // Fail closed and stay simple: refuse any hook input that names the key
 // folder or a run folder, however the command around it is written.
 pub fn check(input: &str) -> Result<bool> {
@@ -14,11 +22,10 @@ pub fn check(input: &str) -> Result<bool> {
         ".config/a3t".to_string(),
         run_dir_prefix().to_string(),
     ];
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = home.to_string_lossy().to_string();
-        if let Some(rest) = config.display().to_string().strip_prefix(&home) {
-            needles.push(format!("~{rest}"));
-        }
+    if let Some(home) = std::env::var_os("HOME")
+        && let Some(tilde) = home_tilde_needle(&config, Path::new(&home))
+    {
+        needles.push(tilde);
     }
     let text = input.replace("\\/", "/");
     Ok(needles
@@ -39,10 +46,16 @@ const WRITERS: [&str; 6] = [
 const PATH_FIELDS: [&str; 4] = ["file_path", "notebook_path", "path", "Path"];
 const WORD_BREAKS: &str = "'\"`;|&<>()=";
 
+const MAX_SYMLINK_HOPS: usize = 40;
+
 // Resolves a path by following links on the path itself or on its nearest
-// existing ancestor, so a write to a not-yet-existing file inside a linked
-// key folder (including paths with `..` in the missing tail) is still caught.
+// existing ancestor, including dangling symlinks and `..` in the missing tail.
 pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut remaining = MAX_SYMLINK_HOPS;
+    resolve_with_ancestor_budget(path, &mut remaining)
+}
+
+fn resolve_with_ancestor_budget(path: &Path, remaining: &mut usize) -> Option<PathBuf> {
     if let Ok(real) = std::fs::canonicalize(path) {
         return Some(real);
     }
@@ -58,6 +71,17 @@ pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
                         real.push(s);
                         if let Ok(resolved) = std::fs::canonicalize(&real) {
                             real = resolved;
+                        } else if let Ok(target) = std::fs::read_link(&real) {
+                            if *remaining == 0 {
+                                return None;
+                            }
+                            *remaining -= 1;
+                            let next = if target.is_absolute() {
+                                target
+                            } else {
+                                real.parent().map_or(target.clone(), |p| p.join(&target))
+                            };
+                            real = resolve_with_ancestor_budget(&next, remaining)?;
                         }
                     }
                     std::path::Component::ParentDir => {
@@ -76,12 +100,18 @@ pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
 // True when the path, with every link in it followed, lies in the key folder
 // or in a run folder.
 fn resolves_to_secret(path: &str, cwd: &Path, config: &Path) -> bool {
-    let path = match path.strip_prefix("~/") {
-        Some(rest) => match std::env::var_os("HOME") {
+    let path = if path == "~" {
+        match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home),
+            None => return false,
+        }
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        match std::env::var_os("HOME") {
             Some(home) => PathBuf::from(home).join(rest),
             None => return false,
-        },
-        None => cwd.join(path),
+        }
+    } else {
+        cwd.join(path)
     };
     let Some(real) = resolve_with_ancestor(&path) else {
         return false;
@@ -178,4 +208,98 @@ pub fn decide(input: &str, process_cwd: &Path) -> Result<Verdict> {
     } else {
         Verdict::Refuse
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{home_tilde_needle, resolve_with_ancestor, resolves_to_secret};
+    use std::path::Path;
+
+    #[test]
+    fn home_tilde_needle_uses_path_boundaries() {
+        assert_eq!(
+            home_tilde_needle(Path::new("/Users/sam/.config/a3t"), Path::new("/Users/sam")),
+            Some("~/.config/a3t".to_string())
+        );
+        assert_eq!(
+            home_tilde_needle(Path::new("/Users/sam/keys"), Path::new("/Users/sam/")),
+            Some("~/keys".to_string())
+        );
+        assert_eq!(
+            home_tilde_needle(Path::new("/Users/sam"), Path::new("/Users/sam")),
+            Some("~".to_string())
+        );
+        assert_eq!(
+            home_tilde_needle(Path::new("/Users/sam/keys"), Path::new("/Users/sa")),
+            None
+        );
+    }
+
+    #[test]
+    fn resolves_to_secret_expands_bare_tilde() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let home_real =
+            std::fs::canonicalize(&home).unwrap_or_else(|_| std::path::PathBuf::from(&home));
+        assert!(resolves_to_secret("~", Path::new("/"), &home_real));
+        assert!(!resolves_to_secret(
+            "~",
+            Path::new("/"),
+            &home_real.join(".config/a3t-unlikely-subdir")
+        ));
+    }
+
+    #[test]
+    fn resolve_with_ancestor_bounds_total_hops_across_symlink_dag() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-guard-dag-{}", crate::fs_util::unique_tag()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let l0 = root.join("l0");
+        std::os::unix::fs::symlink(root.join("missing"), &l0).unwrap();
+        for i in 1..=16 {
+            let prev = format!("l{}", i - 1);
+            let link = root.join(format!("l{i}"));
+            std::os::unix::fs::symlink(format!("{prev}/../{prev}"), &link).unwrap();
+        }
+        assert!(resolve_with_ancestor(&root.join("l16")).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_with_ancestor_follows_dangling_symlinks_and_stops_on_cycles() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-guard-test-{}", crate::fs_util::unique_tag()));
+        let config = root.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let config_real = std::fs::canonicalize(&config).unwrap();
+
+        let dangling = root.join("sneaky-link");
+        std::os::unix::fs::symlink(config.join("future-key"), &dangling).unwrap();
+        assert!(
+            resolves_to_secret(&dangling.display().to_string(), &root, &config_real),
+            "dangling symlink into config dir must be caught"
+        );
+
+        let dir_link = root.join("sneaky-dir");
+        std::os::unix::fs::symlink(config.join("missing-sub"), &dir_link).unwrap();
+        assert!(
+            resolves_to_secret(
+                &dir_link.join("identity").display().to_string(),
+                &root,
+                &config_real
+            ),
+            "path through dangling symlink into config dir must be caught"
+        );
+
+        let a = root.join("loop-a");
+        let b = root.join("loop-b");
+        std::os::unix::fs::symlink(&b, &a).unwrap();
+        std::os::unix::fs::symlink(&a, &b).unwrap();
+        assert!(resolve_with_ancestor(&a).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

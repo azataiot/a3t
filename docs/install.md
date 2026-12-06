@@ -77,4 +77,4 @@ just install
 
 `just install` builds the `az` binary with `cargo install`. It links the binary as `az` and `a3t` in `~/.local/bin`.
 
-A source build has no release source, so `az update` stops. Run `just update` in the checkout, or set `A3T_RELEASE_REPO` to `owner/name`.
+A source build has no release source, so `az update` stops. Run `just update` in the checkout, or set `A3T_RELEASE_REPO` to `owner/name` at build time. A debug build also reads `A3T_RELEASE_REPO` at run time.

@@ -53,7 +53,7 @@ pub fn value(home: &Home, project: &str, globals: &[String], name: &str) -> Resu
     };
     let identity = keys::load_identity()?;
     match crypto::open(&identity, &std::fs::read(&item.path)?)? {
-        Payload::Value(bytes) => String::from_utf8(bytes)
+        Payload::Value(bytes) => std::str::from_utf8(&bytes)
             .map(|v| Some(v.trim().to_string()))
             .map_err(|_| Error::new(format!("{name} is not text"))),
         Payload::File { .. } => Err(Error::new(format!(
@@ -75,7 +75,6 @@ pub fn run(
         .ok_or_else(|| Error::new("no command given after --"))?;
     sweep_stale();
     let resolution = store::resolve(home, project, env, globals)?;
-    let identity = keys::load_identity()?;
     let mut files: Option<FileSecrets> = None;
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -84,27 +83,31 @@ pub fn run(
             cmd.env_remove(name);
         }
     }
-    for item in &resolution.items {
-        if caller_keeps(keep_existing, &item.name) {
-            continue;
-        }
-        match crypto::open(&identity, &std::fs::read(&item.path)?)? {
-            Payload::Value(bytes) => {
-                let text = String::from_utf8(bytes).map_err(|_| {
-                    Error::new(format!("{} is not text: set it with --file", item.name))
-                })?;
-                cmd.env(&item.name, text);
+    // Drop the decrypted age identity before exec or supervising a child.
+    {
+        let identity = keys::load_identity()?;
+        for item in &resolution.items {
+            if caller_keeps(keep_existing, &item.name) {
+                continue;
             }
-            Payload::File { name, bytes } => {
-                let files = match &files {
-                    Some(files) => files,
-                    None => files.insert(FileSecrets::create()?),
-                };
-                let path = files.temp.write(&item.name, &name, &bytes)?;
-                cmd.env(&item.name, path);
+            match crypto::open(&identity, &std::fs::read(&item.path)?)? {
+                Payload::Value(bytes) => {
+                    let text = std::str::from_utf8(&bytes).map_err(|_| {
+                        Error::new(format!("{} is not text: set it with --file", item.name))
+                    })?;
+                    cmd.env(&item.name, text);
+                }
+                Payload::File { name, bytes } => {
+                    let files = match &files {
+                        Some(files) => files,
+                        None => files.insert(FileSecrets::create()?),
+                    };
+                    let path = files.temp.write(&item.name, &name, &bytes)?;
+                    cmd.env(&item.name, path);
+                }
             }
+            debug_assert!(item.kind != Kind::Deleted);
         }
-        debug_assert!(item.kind != Kind::Deleted);
     }
     let cannot_run = |e: std::io::Error| Error::new(format!("cannot run {program}: {e}"));
     match files {
@@ -138,6 +141,8 @@ impl FileSecrets {
             return Ok(128 + signal);
         }
         let mut child = cmd.spawn()?;
+        // Release the Command (and its plaintext secret env map) before waiting.
+        drop(cmd);
         let pid = Pid::from_raw(libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?);
         for signal in self.signals.forever() {
             if signal == SIGCHLD {
@@ -161,8 +166,15 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn create() -> Result<TempDir> {
-        let dir = std::env::temp_dir().join(format!("{}{}", run_dir_prefix(), std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(parent: &Path) -> Result<TempDir> {
+        let dir = parent.join(format!(
+            "{}{}",
+            run_dir_prefix(),
+            crate::fs_util::unique_tag()
+        ));
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
         Ok(TempDir(dir))
     }
@@ -195,13 +207,21 @@ impl Drop for TempDir {
 // A run that crashed or was killed leaves its folder behind. Remove every
 // folder whose process is gone.
 fn sweep_stale() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+    sweep_stale_in(&std::env::temp_dir());
+}
+
+fn sweep_stale_in(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(pid) = name
             .strip_prefix(run_dir_prefix())
+            .and_then(|rest| rest.split('-').next())
             .and_then(|p| p.parse::<u32>().ok())
         else {
             continue;
@@ -223,4 +243,41 @@ fn process_alive(pid: u32) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TempDir, run_dir_prefix, sweep_stale_in};
+
+    #[test]
+    fn run_dirs_are_unique_and_sweep_removes_dead_dirs_not_symlinks() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-run-test-{}", crate::fs_util::unique_tag()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let first = TempDir::create_in(&root).unwrap();
+        let second = TempDir::create_in(&root).unwrap();
+        assert_ne!(first.0, second.0);
+        assert!(first.0.is_dir() && second.0.is_dir());
+
+        let legacy_dead = root.join(format!("{}999999", run_dir_prefix()));
+        let tagged_dead = root.join(format!("{}999999-123-0", run_dir_prefix()));
+        let outside = root.join("keep-outside");
+        let symlink_dead = root.join(format!("{}999999-link", run_dir_prefix()));
+        std::fs::create_dir(&legacy_dead).unwrap();
+        std::fs::create_dir(&tagged_dead).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &symlink_dead).unwrap();
+
+        sweep_stale_in(&root);
+        assert!(!legacy_dead.exists());
+        assert!(!tagged_dead.exists());
+        assert!(outside.is_dir());
+        assert!(std::fs::symlink_metadata(&symlink_dead).is_ok());
+        assert!(first.0.is_dir() && second.0.is_dir());
+
+        drop(first);
+        drop(second);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
