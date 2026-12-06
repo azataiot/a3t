@@ -27,17 +27,32 @@ pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
         std::fs::create_dir_all(dir.join(folder))?;
     }
     let link = project.root.join(LINK_NAME);
-    match std::fs::symlink_metadata(&link) {
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(&link)?,
+    let already_linked = match std::fs::symlink_metadata(&link) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::read_link(&link).ok().as_deref() == Some(dir.as_path()) {
+                true
+            } else {
+                std::fs::remove_file(&link)?;
+                false
+            }
+        }
         Ok(_) => {
             return Err(Error::new(format!(
                 "{} exists and is not a link: move it away first",
                 link.display()
             )));
         }
-        Err(_) => {}
+        Err(_) => false,
+    };
+    if !already_linked {
+        match std::os::unix::fs::symlink(&dir, &link) {
+            Ok(()) => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && std::fs::read_link(&link).ok().as_deref() == Some(dir.as_path()) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    std::os::unix::fs::symlink(&dir, &link)?;
     ignore_link(&project.root, LINK_NAME)?;
     Ok(dir)
 }

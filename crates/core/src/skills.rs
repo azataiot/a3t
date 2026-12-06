@@ -87,7 +87,7 @@ fn link_into(source: &Path, dir: &Path) -> Result<Vec<(String, State)>> {
         let Ok(t) = std::fs::read_link(&path) else {
             continue;
         };
-        if t.starts_with(source) && !t.exists() {
+        if t.starts_with(source) && matches!(t.try_exists(), Ok(false)) {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -152,10 +152,10 @@ pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
 // Claude reads only its own folder. Codex, agy and Grok all read
 // ~/.agents/skills, so one link there reaches the three of them.
 pub fn global_dir(agent: Agent, user_home: &Path) -> PathBuf {
-    user_home.join(match agent {
-        Agent::Claude => ".claude/skills",
-        Agent::Codex | Agent::Agy | Agent::Grok => ".agents/skills",
-    })
+    match agent {
+        Agent::Claude => crate::home::claude_home(user_home).join("skills"),
+        Agent::Codex | Agent::Agy | Agent::Grok => user_home.join(".agents/skills"),
+    }
 }
 
 fn installed(agent: Agent, user_home: &Path) -> bool {
@@ -253,4 +253,34 @@ pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_into;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn link_into_keeps_link_when_source_is_unreadable() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-skills-perm-{}", crate::fs_util::unique_tag()));
+        let source = root.join("source");
+        let skill = source.join("demo");
+        let target_dir = root.join("target");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let link_path = target_dir.join("demo");
+        std::os::unix::fs::symlink(&skill, &link_path).unwrap();
+
+        // Remove execute permission on source so try_exists(&skill) returns EACCES.
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _ = link_into(&source, &target_dir);
+        let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755));
+
+        assert!(
+            std::fs::symlink_metadata(&link_path).is_ok(),
+            "permission error on source must not unlink valid skill symlink"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

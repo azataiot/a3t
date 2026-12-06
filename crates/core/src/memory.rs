@@ -45,11 +45,12 @@ pub fn native(agent: Agent, checkout: Option<&Path>) -> Result<PathBuf> {
         Agent::Claude => {
             let checkout =
                 checkout.ok_or_else(|| Error::new("claude memory needs a repo with az.toml"))?;
-            home.join(".claude/projects")
+            crate::home::claude_home(&home)
+                .join("projects")
                 .join(claude_slug(checkout))
                 .join("memory")
         }
-        Agent::Codex => home.join(".codex/memories"),
+        Agent::Codex => crate::home::codex_home(&home).join("memories"),
         Agent::Grok => home.join(".grok/memory-v2"),
     })
 }

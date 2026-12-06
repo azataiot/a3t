@@ -41,6 +41,12 @@ pub(crate) struct Staged {
 }
 
 pub(crate) fn stage(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<Staged> {
+    let mode = mode.or_else(|| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| m.permissions().mode() & 0o7777)
+    });
     let leaf = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -158,8 +164,24 @@ pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_private_dir, replace_dir_atomic, unique_tag};
+    use super::{ensure_private_dir, replace_dir_atomic, unique_tag, write_atomic};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn write_atomic_preserves_existing_file_mode_when_mode_is_none() {
+        let root = std::env::temp_dir().join(format!("a3t-write-mode-{}", unique_tag()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("secret.txt");
+        std::fs::write(&file, b"before").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_atomic(&file, b"after", None, true).unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "existing mode must be preserved");
+        assert_eq!(std::fs::read(&file).unwrap(), b"after");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn replace_dir_atomic_swaps_restores_and_handles_file_targets() {
