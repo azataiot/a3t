@@ -6,16 +6,53 @@ pub fn now() -> String {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let secs = since.as_secs() as i64;
+    from_millis(since.as_millis() as i64)
+}
+
+pub fn from_millis(millis: i64) -> String {
+    let secs = millis.div_euclid(1_000);
+    let ms = millis.rem_euclid(1_000);
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     let rem = secs.rem_euclid(86_400);
     format!(
-        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}.{:03}Z",
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}.{ms:03}Z",
         rem / 3600,
         rem % 3600 / 60,
         rem % 60,
-        since.subsec_millis()
     )
+}
+
+pub fn millis(stamp: &str) -> Option<i64> {
+    let secs = epoch(stamp)?;
+    let ms = match stamp.trim().split_once('.') {
+        Some((_, rest)) => {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() != 3 {
+                return None;
+            }
+            digits.parse::<i64>().ok()?
+        }
+        None => 0,
+    };
+    secs.checked_mul(1_000)?.checked_add(ms)
+}
+
+pub fn now_after(previous: Option<&str>) -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let next_ms = match previous.and_then(millis) {
+        Some(prev) if prev >= now_ms => prev.saturating_add(1),
+        _ => now_ms,
+    };
+    let mut candidate = from_millis(next_ms);
+    if let Some(prev_str) = previous
+        && candidate.as_str() <= prev_str
+    {
+        candidate = from_millis(next_ms.saturating_add(1_000));
+    }
+    candidate
 }
 
 // Reads the stamps `now` writes, and ISO 8601 times such as frontmatter
@@ -178,5 +215,17 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_790), (2026, 12, 3));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+    }
+
+    #[test]
+    fn millis_and_now_after_advance_across_day_boundary() {
+        let end = "20261203T235959.999Z";
+        let ms = super::millis(end).unwrap();
+        assert_eq!(super::from_millis(ms), end);
+        assert_eq!(super::from_millis(ms + 1), "20261204T000000.000Z");
+        assert_eq!(
+            super::now_after(Some("20990101T235959.999Z")),
+            "20990102T000000.000Z"
+        );
     }
 }

@@ -582,16 +582,11 @@ pub fn copy_one(home: &Home, agent: Agent) -> Result<Copy> {
             held.len()
         )));
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let tag = format!("{}-{nanos}", std::process::id());
+    let tag = crate::fs_util::unique_tag();
     let staging = home.root.join(format!(".a3t-staging-{tag}"));
     let old = home.root.join(format!(".a3t-old-{tag}"));
     let result = stage_and_swap(&source, &files, &staging, &target, &old);
     let _ = std::fs::remove_dir_all(&staging);
-    let _ = std::fs::remove_dir_all(&old);
     result
 }
 
@@ -639,15 +634,7 @@ fn stage_and_swap(
     if changed == 0 {
         return Ok(Copy::Done("0 file(s) copied into the store".to_string()));
     }
-    if target.exists() {
-        std::fs::rename(target, old)?;
-    } else if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if let Err(e) = std::fs::rename(staging, target) {
-        let _ = std::fs::rename(old, target);
-        return Err(e.into());
-    }
+    crate::fs_util::replace_dir_atomic(staging, target, old)?;
     Ok(Copy::Done(format!(
         "{changed} file(s) copied into the store"
     )))

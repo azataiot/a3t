@@ -159,7 +159,13 @@ fn ssh_public_key(line: &str) -> Result<(&str, &str)> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let key_idx = tokens
         .iter()
-        .position(|t| t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-"))
+        .enumerate()
+        .skip(1)
+        .find(|(_, t)| {
+            !t.contains('=')
+                && (t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-"))
+        })
+        .map(|(i, _)| i)
         .ok_or_else(|| Error::new("signer line holds no SSH public key"))?;
     let (Some(kind), Some(blob)) = (tokens.get(key_idx), tokens.get(key_idx + 1)) else {
         return Err(Error::new("signer line holds an incomplete SSH public key"));
@@ -207,13 +213,27 @@ pub fn recovery(home: &Home) -> Result<Vec<String>> {
         ));
     }
     let identity = Identity::generate();
-    store_recovery(identity.to_string().expose_secret())?;
     put_file(&slot, &format!("{}\n", identity.to_public()))?;
+    let cleanup = || {
+        let _ = std::fs::remove_file(&slot);
+    };
+    let probe = b"a3t recovery check".to_vec();
+    let sealed = match recipients(&vault)
+        .and_then(|recs| crypto::seal(&recs, &Payload::value(probe.clone())))
+    {
+        Ok(sealed) => sealed,
+        Err(e) => {
+            cleanup();
+            return Err(e);
+        }
+    };
+    if let Err(e) = store_recovery(identity.to_string().expose_secret()) {
+        cleanup();
+        return Err(e);
+    }
 
     let stored = Identity::from_str(read_recovery()?.trim())
         .map_err(|e| Error::new(format!("the stored recovery key does not parse: {e}")))?;
-    let probe = b"a3t recovery check".to_vec();
-    let sealed = crypto::seal(&recipients(&vault)?, &Payload::value(probe.clone()))?;
     match crypto::open(&stored, &sealed)? {
         Payload::Value(bytes) if bytes.as_slice() == probe.as_slice() => {}
         _ => return Err(Error::new("the recovery key failed its test decrypt")),
@@ -386,4 +406,33 @@ fn keychain_find() -> Result<Option<String>> {
     Err(Error::new(
         "recovery key storage uses the macOS keychain. Run `az key recovery` on macOS",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ssh_public_key;
+
+    #[test]
+    fn ssh_public_key_skips_principal_and_options_with_key_prefixes() {
+        let blob = "AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobForUnitTestOnly";
+        for (line, expected_kind) in [
+            (
+                format!("ssh-box@a3t namespaces=\"git\" ssh-ed25519 {blob}"),
+                "ssh-ed25519",
+            ),
+            (
+                format!("ecdsa-mac@a3t namespaces=\"git\" ecdsa-sha2-nistp256 {blob}"),
+                "ecdsa-sha2-nistp256",
+            ),
+            (
+                format!("sk-mac@a3t namespaces=\"ssh-git\" sk-ssh-ed25519@openssh.com {blob}"),
+                "sk-ssh-ed25519@openssh.com",
+            ),
+            (format!("ssh-box@a3t ssh-ed25519 {blob}"), "ssh-ed25519"),
+        ] {
+            let (kind, parsed_blob) = ssh_public_key(&line).unwrap();
+            assert_eq!(kind, expected_kind, "line: {line}");
+            assert_eq!(parsed_blob, blob, "line: {line}");
+        }
+    }
 }

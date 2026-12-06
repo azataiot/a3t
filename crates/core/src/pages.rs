@@ -50,11 +50,9 @@ pub fn add(home: &Home, project: &str, name: &str, source: &Path) -> Result<()> 
     }
     let existing = entry_names(&pages)?;
     case_twin(name, existing.iter().map(String::as_str))?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let staging = pages.join(format!(".{name}.new-{}-{nanos}", std::process::id()));
+    let tag = crate::fs_util::unique_tag();
+    let staging = pages.join(format!(".{name}.new-{tag}"));
+    let old = pages.join(format!(".{name}.old-{tag}"));
     std::fs::create_dir_all(&staging)?;
     let copied = if meta.is_dir() {
         copy_tree(source, &staging)
@@ -67,10 +65,10 @@ pub fn add(home: &Home, project: &str, name: &str, source: &Path) -> Result<()> 
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)?;
+    if let Err(e) = crate::fs_util::replace_dir_atomic(&staging, &dest, &old) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
-    std::fs::rename(&staging, &dest)?;
     Ok(())
 }
 
