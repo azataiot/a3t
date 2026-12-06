@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+inheritance: true
+reviews:
+  path_instructions:
+    - path: "crates/core/src/**"
+      instructions: |
+        Flag Git operations that stage paths outside the current operation.
+        Flag sync code that chooses a conflict winner instead of stopping and naming the affected files.
+        Flag error paths that expose secret values in output or logs.
+    - path: "apps/cli/tests/**"
+      instructions: |
+        Flag integration tests that mock Git or the filesystem. Use real Git and files in a temporary directory.
+        Flag fixtures that contain real project names, paths, or hosts. Use neutral examples.
