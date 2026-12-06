@@ -4,7 +4,10 @@ const assert = require("node:assert/strict");
 
 async function check() {
   const [url, file] = process.argv.slice(2);
-  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || "chrome" });
+  const launchOpts = process.env.CHROME_CHANNEL === "bundled"
+    ? {}
+    : { channel: process.env.CHROME_CHANNEL || "chrome" };
+  const browser = await chromium.launch(launchOpts);
   try {
     const page = await browser.newPage();
     await page.goto(url);
