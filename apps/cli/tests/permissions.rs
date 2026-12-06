@@ -981,3 +981,52 @@ fn doctor_guides_the_owner_to_trust_the_codex_hooks() {
         "{doctor}"
     );
 }
+
+#[test]
+fn install_claude_emits_exact_ask_rules_for_zero_arg_secret_rotate() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".claude/settings.json");
+
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "claude", "--permissions"],
+    ));
+    let ask = list(&json(&file), "ask");
+    for bin in ["az", "a3t"] {
+        assert!(
+            ask.contains(&format!("Bash({bin} secrets rotate)")),
+            "missing exact rotate ask rule for {bin}: {ask:?}"
+        );
+        assert!(
+            ask.contains(&format!("Bash({bin} secrets rotate *)")),
+            "missing wildcard rotate ask rule for {bin}: {ask:?}"
+        );
+    }
+
+    // Removing the exact rotate rule while keeping the wildcard rule must be flagged by doctor.
+    let mut settings = json(&file);
+    settings["permissions"]["ask"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v.as_str() != Some("Bash(az secrets rotate)"));
+    write(&file, &serde_json::to_string_pretty(&settings).unwrap());
+
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains("claude permissions: missing secrets"),
+        "{doctor}"
+    );
+
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "claude", "--permissions"],
+    ));
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains("claude permissions: store, az, secrets"),
+        "{doctor}"
+    );
+}

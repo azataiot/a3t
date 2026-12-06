@@ -1,4 +1,4 @@
-use super::{BINS, Places, SECRET_CHANGES};
+use super::{BINS, Places, SECRET_CHANGES, SECRET_CHANGES_NO_ARGS};
 use serde_json::{Map, Value};
 
 // Each entry goes into one list of `permissions`. The group names the entry
@@ -20,8 +20,12 @@ fn entries(places: &Places) -> Result<Entries, String> {
         out.push(("az", "allow", format!("Bash({bin} *)")));
     }
     // Claude checks ask before allow, so these prompt in spite of `az *`.
+    // Zero-argument verbs need an exact entry too because ` *` requires an argument.
     for bin in BINS {
         for verb in SECRET_CHANGES {
+            if SECRET_CHANGES_NO_ARGS.contains(&verb) {
+                out.push(("secrets", "ask", format!("Bash({bin} secrets {verb})")));
+            }
             out.push(("secrets", "ask", format!("Bash({bin} secrets {verb} *)")));
         }
     }
