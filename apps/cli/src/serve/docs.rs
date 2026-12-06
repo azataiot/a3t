@@ -481,11 +481,11 @@ pub(super) async fn user_doc_asset(
 // may run its own scripts there. Any other file is a download.
 fn doc_file(app: &App, scope: Scope, name: &str, asset: &str) -> Response {
     use axum::http::header;
-    let bytes = match docs::find(&app.home, scope, name)
+    let (len, body) = match docs::find(&app.home, scope, name)
         .and_then(|doc| docs::asset(&doc, asset))
-        .and_then(|path| std::fs::read(&path).map_err(|e| a3t_core::Error::io(&path, e)))
+        .and_then(|path| super::stream_file(&path))
     {
-        Ok(bytes) => bytes,
+        Ok(file) => file,
         Err(e) => return app.fail_error(&e),
     };
     let kind = content_type(asset);
@@ -496,11 +496,12 @@ fn doc_file(app: &App, scope: Scope, name: &str, asset: &str) -> Response {
     };
     let mut response = (
         [
-            (header::CONTENT_TYPE, kind),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::CONTENT_SECURITY_POLICY, csp),
+            (header::CONTENT_TYPE, kind.to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CONTENT_SECURITY_POLICY, csp.to_string()),
         ],
-        bytes,
+        body,
     )
         .into_response();
     if !kind.starts_with("text/html") && !docs::is_image(asset) {

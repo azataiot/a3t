@@ -4919,3 +4919,46 @@ fn non_page_routes_carry_framing_and_hardening_headers_while_pages_stay_as_confi
     );
     assert_eq!(header(&headers, "x-frame-options"), None);
 }
+
+#[test]
+fn doc_and_page_files_stream_multi_chunk_and_empty_bodies_with_content_length() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    let repo = s.repo("myapp", "[project]\nname = \"myapp\"\n");
+    assert_ok(&s.az("alpha", &repo, &["init"]));
+
+    doc(&home, "myapp", "plan", "plan", "draft", "# Plan");
+    // Larger than the 64 KiB stream chunk size so multiple chunks are exercised.
+    let big: String = (0..180_000)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    write(&home.join("projects/myapp/docs/plan/big.txt"), &big);
+    write(&home.join("projects/myapp/docs/plan/empty.txt"), "");
+
+    let page_dir = s.root.join("bigpage");
+    write(&page_dir.join("index.html"), "<!doctype html><p>ok</p>");
+    write(&page_dir.join("bundle.txt"), &big);
+    write(&page_dir.join("empty.txt"), "");
+    let page_arg = page_dir.display().to_string();
+    assert_ok(&s.az("alpha", &repo, &["pages", "add", "bigpage", &page_arg]));
+
+    let server = serve(&s, "alpha");
+
+    for (path, expected) in [
+        ("/p/myapp/docs/plan/files/big.txt", big.as_str()),
+        ("/p/myapp/docs/plan/files/empty.txt", ""),
+        ("/p/myapp/pages/bigpage/bundle.txt", big.as_str()),
+        ("/p/myapp/pages/bigpage/empty.txt", ""),
+    ] {
+        let (status, headers, body) = fetch(&server, path);
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(
+            header(&headers, "content-length"),
+            Some(expected.len().to_string().as_str()),
+            "{path}"
+        );
+        assert_eq!(body.len(), expected.len(), "{path}");
+        assert_eq!(body, expected, "{path}");
+    }
+}

@@ -4,6 +4,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,12 +13,16 @@ use std::time::{Duration, Instant};
 const MISS_INTERVAL: Duration = Duration::from_secs(10);
 // A page waits this long for the sync that its miss asked for.
 const MISS_WAIT: Duration = Duration::from_secs(15);
+// A hung network or SSH prompt must not wedge the sync worker forever.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_STDERR: u64 = 64 * 1024;
 
 // One worker owns every sync of this server, so one runs at a time and a
 // request that goes away never leaves a second one behind. The wish for a
 // sync holds one bit: all requests that arrive while a sync runs make one
 // more sync after it.
 pub(super) struct SyncWorker {
+    exe: Option<PathBuf>,
     wanted: tokio::sync::Notify,
     started: AtomicU64,
     done: tokio::sync::watch::Sender<u64>,
@@ -28,6 +33,7 @@ pub(super) struct SyncWorker {
 impl SyncWorker {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(SyncWorker {
+            exe: std::env::current_exe().ok().map(normalize_exe_path),
             wanted: tokio::sync::Notify::new(),
             started: AtomicU64::new(0),
             done: tokio::sync::watch::Sender::new(0),
@@ -79,27 +85,112 @@ impl SyncWorker {
         loop {
             self.wanted.notified().await;
             self.started.fetch_add(1, Ordering::SeqCst);
-            let result = tokio::task::spawn_blocking(|| {
-                std::process::Command::new(std::env::current_exe()?)
-                    .arg("sync")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::piped())
-                    .output()
-            })
-            .await;
+            let exe = resolve_sync_exe(self.exe.as_deref());
             // The error can name a remote outside the store, so it goes to the
             // server log and the page only says that sync failed.
-            let error = match result {
-                Ok(Ok(out)) if out.status.success() => None,
-                Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(e) => Some(e.to_string()),
-            };
+            let error = run_command_with_timeout(&exe, &["sync"], SYNC_TIMEOUT).await;
             if let Some(e) = &error {
                 eprintln!("a3t: sync failed: {e}");
             }
             self.failed.store(error.is_some(), Ordering::Relaxed);
             self.done.send_modify(|count| *count += 1);
+        }
+    }
+}
+
+// On Linux `/proc/self/exe` appends " (deleted)" after an atomic upgrade.
+// Strip that suffix so the worker spawns the newly installed binary.
+fn normalize_exe_path(path: PathBuf) -> PathBuf {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return path;
+    };
+    let Some(clean) = name.strip_suffix(" (deleted)") else {
+        return path;
+    };
+    if clean.is_empty() {
+        return path;
+    }
+    path.with_file_name(clean)
+}
+
+fn resolve_sync_exe(startup_exe: Option<&Path>) -> PathBuf {
+    if let Some(exe) = startup_exe
+        && exe.is_file()
+    {
+        return exe.to_path_buf();
+    }
+    PathBuf::from("az")
+}
+
+async fn run_command_with_timeout(exe: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return Some(e.to_string()),
+    };
+    let pid = child.id();
+    let stderr_task = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut limited = tokio::io::AsyncReadExt::take(stderr, MAX_STDERR);
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await;
+            let mut sink = tokio::io::sink();
+            let _ = tokio::io::copy(&mut limited.into_inner(), &mut sink).await;
+            buf
+        })
+    });
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) if status.success() => {
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
+            None
+        }
+        Ok(Ok(status)) => {
+            let stderr = match stderr_task {
+                Some(mut task) => {
+                    match tokio::time::timeout(Duration::from_secs(2), &mut task).await {
+                        Ok(Ok(buf)) => buf,
+                        Ok(Err(_)) => Vec::new(),
+                        Err(_) => {
+                            task.abort();
+                            Vec::new()
+                        }
+                    }
+                }
+                None => Vec::new(),
+            };
+            let msg = String::from_utf8_lossy(&stderr).trim().to_string();
+            if msg.is_empty() {
+                Some(format!("sync exited with {status}"))
+            } else {
+                Some(msg)
+            }
+        }
+        Ok(Err(e)) => {
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
+            Some(e.to_string())
+        }
+        Err(_) => {
+            if let Some(raw) = pid.and_then(|p| i32::try_from(p).ok()) {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(raw),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            let _ = child.kill().await;
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
+            Some(format!("sync timed out after {}s", timeout.as_secs()))
         }
     }
 }
@@ -152,4 +243,98 @@ pub(super) async fn sync_signal(State(app): Shared, headers: HeaderMap) -> Respo
     }
     app.sync.trigger();
     StatusCode::ACCEPTED.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_exe_path_strips_linux_deleted_suffix() {
+        assert_eq!(
+            normalize_exe_path(PathBuf::from("/usr/local/bin/az (deleted)")),
+            PathBuf::from("/usr/local/bin/az")
+        );
+        assert_eq!(
+            normalize_exe_path(PathBuf::from("/usr/local/bin/az")),
+            PathBuf::from("/usr/local/bin/az")
+        );
+        assert_eq!(
+            normalize_exe_path(PathBuf::from(" (deleted)")),
+            PathBuf::from(" (deleted)")
+        );
+    }
+
+    #[test]
+    fn resolve_sync_exe_falls_back_when_startup_path_is_missing() {
+        let missing = PathBuf::from("/nonexistent/path/to/az-missing-test");
+        assert_eq!(resolve_sync_exe(Some(&missing)), PathBuf::from("az"));
+        assert_eq!(resolve_sync_exe(None), PathBuf::from("az"));
+        let current = std::env::current_exe().unwrap();
+        assert_eq!(resolve_sync_exe(Some(&current)), current);
+    }
+
+    #[tokio::test]
+    async fn run_command_with_timeout_kills_stalled_command_and_grandchildren() {
+        let pid_file = std::env::temp_dir().join(format!(
+            "a3t-sync-timeout-pid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let script = format!("sleep 10 & echo $! > {}; wait", pid_file.display());
+        let started = Instant::now();
+        let err = run_command_with_timeout(
+            Path::new("/bin/sh"),
+            &["-c", &script],
+            Duration::from_millis(200),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(
+            err.as_deref().is_some_and(|m| m.contains("timed out")),
+            "expected timeout error, got {err:?}"
+        );
+        assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(grandchild) = raw.trim().parse::<i32>()
+        {
+            let _ = std::fs::remove_file(&pid_file);
+            // Give the kernel a brief moment to clean up the killed grandchild.
+            let mut dead = false;
+            for _ in 0..20 {
+                if nix::sys::signal::kill(nix::unistd::Pid::from_raw(grandchild), None).is_err() {
+                    dead = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(dead, "grandchild pid {grandchild} survived sync timeout");
+        } else {
+            let _ = std::fs::remove_file(&pid_file);
+            panic!("grandchild pid file was not written before timeout");
+        }
+    }
+
+    #[tokio::test]
+    async fn run_command_with_timeout_reports_success_and_stderr() {
+        assert_eq!(
+            run_command_with_timeout(
+                Path::new("/bin/sh"),
+                &["-c", "exit 0"],
+                Duration::from_secs(5)
+            )
+            .await,
+            None
+        );
+        let err = run_command_with_timeout(
+            Path::new("/bin/sh"),
+            &["-c", "echo boom >&2; exit 2"],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(err.as_deref(), Some("boom"));
+    }
 }

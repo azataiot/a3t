@@ -165,10 +165,10 @@ pub(super) async fn page_asset(
 // cannot call same-origin endpoints. On a dedicated --pages-host origin they
 // run unsandboxed with native fetch() and module support.
 fn page_file(app: &App, headers: &HeaderMap, project: &str, name: &str, asset: &str) -> Response {
-    let bytes = match pages::resolve(&app.home, project, name, asset)
-        .and_then(|path| std::fs::read(&path).map_err(|e| a3t_core::Error::io(&path, e)))
+    let (len, body) = match pages::resolve(&app.home, project, name, asset)
+        .and_then(|path| super::stream_file(&path))
     {
-        Ok(bytes) => bytes,
+        Ok(file) => file,
         Err(e) => return app.fail_error(&e),
     };
     let kind = content_type(if asset.is_empty() {
@@ -185,23 +185,31 @@ fn page_file(app: &App, headers: &HeaderMap, project: &str, name: &str, asset: &
     if on_pages_host {
         (
             [
-                (axum::http::header::CONTENT_TYPE, kind),
-                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (axum::http::header::CONTENT_TYPE, kind.to_string()),
+                (axum::http::header::CONTENT_LENGTH, len.to_string()),
+                (
+                    axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                    "nosniff".to_string(),
+                ),
             ],
-            bytes,
+            body,
         )
             .into_response()
     } else {
         (
             [
-                (axum::http::header::CONTENT_TYPE, kind),
-                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (axum::http::header::CONTENT_TYPE, kind.to_string()),
+                (axum::http::header::CONTENT_LENGTH, len.to_string()),
+                (
+                    axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                    "nosniff".to_string(),
+                ),
                 (
                     axum::http::header::CONTENT_SECURITY_POLICY,
-                    PAGE_SANDBOX_CSP,
+                    PAGE_SANDBOX_CSP.to_string(),
                 ),
             ],
-            bytes,
+            body,
         )
             .into_response()
     }

@@ -212,6 +212,47 @@ where
         .unwrap_or_else(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
 }
 
+pub(super) fn stream_file(path: &std::path::Path) -> a3t_core::Result<(u64, axum::body::Body)> {
+    const CHUNK: usize = 64 * 1024;
+    let file = std::fs::File::open(path).map_err(|e| a3t_core::Error::io(path, e))?;
+    let meta = file.metadata().map_err(|e| a3t_core::Error::io(path, e))?;
+    if meta.is_dir() {
+        return Err(a3t_core::Error::io(
+            path,
+            std::io::Error::from(std::io::ErrorKind::IsADirectory),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(a3t_core::Error::invalid(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Ok((0, axum::body::Body::empty()));
+    }
+    let reader = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), len);
+    let stream = futures_util::stream::try_unfold(reader, |mut reader| async move {
+        let remaining = reader.limit();
+        if remaining == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        let cap = usize::try_from(remaining).map_or(CHUNK, |r| r.min(CHUNK));
+        let mut buf = bytes::BytesMut::with_capacity(cap);
+        let n = tokio::io::AsyncReadExt::read_buf(&mut reader, &mut buf).await?;
+        if n == 0 {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "file truncated while streaming",
+            ))
+        } else {
+            Ok(Some((buf.freeze(), reader)))
+        }
+    });
+    Ok((len, axum::body::Body::from_stream(stream)))
+}
+
 // Non-page app routes must not be framed by another site: framing would let
 // a foreign page clickjack write forms with this server's own Origin. Routes
 // that already set a sandbox CSP (doc files) keep it.

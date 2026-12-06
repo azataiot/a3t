@@ -13,12 +13,15 @@ path = "src/main.rs"
 a3t-core.workspace = true
 askama = "0.16.1"
 axum = "0.8.9"
+bytes = "1.12.2"
 clap.workspace = true
 flate2 = "1.1.11"
+futures-util = { version = "0.3.34", default-features = false }
+nix = { version = "0.32.0", default-features = false, features = ["signal"] }
 percent-encoding = "2.3.2"
 rpassword = "7.5.5"
 serde.workspace = true
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
 url = "2.5.9"
 
