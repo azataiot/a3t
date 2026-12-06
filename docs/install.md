@@ -65,7 +65,7 @@ The update does these steps:
 2. It runs the new binary and reads its version.
 3. It renames the new binary over the old one. The old binary stays beside it as `az.previous`.
 
-After an update, run `az hooks install --all`, `az rules install --all`, `az skills install --all` and `az doctor`. Restart `az serve` if it runs from this binary.
+After an update, run `az hooks install --all --permissions`, `az rules install --all`, `az skills install --all` and `az doctor`. Restart `az serve` if it runs from this binary.
 
 ### Build from source
 

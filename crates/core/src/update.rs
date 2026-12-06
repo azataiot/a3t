@@ -123,9 +123,20 @@ pub fn update(tag: Option<&str>, check: bool) -> Result<Vec<String>> {
             "updated az {CURRENT} -> {version} in {} (previous kept as {name}.previous)",
             real.display()
         ),
-        "next: az hooks install --all, az rules install --all, az skills install --all, then az doctor".to_string(),
+        next_steps(parsed >= current).to_string(),
         "restart az serve if it runs from this binary".to_string(),
     ])
+}
+
+// The rules link is its own step: it stops on a store with no global
+// rules, and the hooks must still install. An older release can lack the
+// newer flags, so its advice names none.
+fn next_steps(newer: bool) -> &'static str {
+    if newer {
+        "next: az hooks install --all --permissions, az rules install --all, az skills install --all, then az doctor"
+    } else {
+        "next: az hooks install --all, az rules install --all, az skills install --all, then az doctor"
+    }
 }
 
 fn source() -> Result<String> {

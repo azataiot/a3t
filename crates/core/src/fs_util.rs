@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TAG_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -29,6 +29,18 @@ pub(crate) fn write_atomic(
     if refuse_symlink && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(Error::new(format!("{} is a symlink", path.display())));
     }
+    stage(path, bytes, mode)?.publish()
+}
+
+/// New text for `path`, written and synced in a sibling file. `publish`
+/// renames it into place. A staged file that is never published is removed.
+pub(crate) struct Staged {
+    tmp: PathBuf,
+    path: PathBuf,
+    done: bool,
+}
+
+pub(crate) fn stage(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<Staged> {
     let leaf = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -40,19 +52,35 @@ pub(crate) fn write_atomic(
         opts.mode(m);
     }
     let mut file = opts.open(&tmp).map_err(|e| Error::io(&tmp, e))?;
-    let written = file
-        .write_all(bytes)
+    let staged = Staged {
+        tmp,
+        path: path.to_path_buf(),
+        done: false,
+    };
+    file.write_all(bytes)
         .and_then(|()| match mode {
             Some(m) => file.set_permissions(std::fs::Permissions::from_mode(m)),
             None => Ok(()),
         })
         .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(Error::io(path, e));
+        .map_err(|e| Error::io(path, e))?;
+    Ok(staged)
+}
+
+impl Staged {
+    pub(crate) fn publish(mut self) -> Result<()> {
+        std::fs::rename(&self.tmp, &self.path).map_err(|e| Error::io(&self.path, e))?;
+        self.done = true;
+        Ok(())
     }
-    Ok(())
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
 }
 
 pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

@@ -57,3 +57,20 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Codex | `codex` | `~/.codex/hooks.json` | session start, stop, guard | `~/.codex/AGENTS.md` | `~/.agents/skills` |
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
+
+When `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude` or `~/.codex`, as the agent does. `az memory` and the skills folders still use the default folders.
+
+Two flags add more to the same run:
+
+```bash
+az hooks install --all --permissions --rules
+```
+
+- **`--permissions`**: lets Claude and Codex use the store and run `az` with no prompt. `az secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
+
+  `az secrets run` and `az key` do not prompt. An agent with these rules can run any program with your secrets, and can approve the key of a machine.
+- **`--rules`**: links the global rules file, as `az rules install` does.
+
+`az doctor` names each agent with missing permission rules.
+
+Codex skips a new or changed hook until you trust it. After an install, run `/hooks` in Codex and trust the a3t hooks. `az doctor` names each a3t hook that Codex does not trust yet.

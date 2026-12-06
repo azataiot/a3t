@@ -4,9 +4,9 @@ mod view;
 
 use a3t_core::docs::{Listed, Scope};
 use a3t_core::{
-    Home, Project, config, datasets, doctor, hook, hooks_install, init, memory, pages, rules,
-    setup, sheets, skills, sync, update, user_settings, user_settings::UserSettings,
-    worktree_include,
+    Home, Project, config, datasets, doctor, hook, hooks_install, init, memory, pages,
+    permissions_install, rules, setup, sheets, skills, sync, update, user_settings,
+    user_settings::UserSettings, worktree_include,
 };
 use clap::{Parser, Subcommand};
 use secrets_cmd::{KeyAction, Outcome, SecretsAction};
@@ -259,6 +259,12 @@ enum HooksAction {
         /// Every agent
         #[arg(long)]
         all: bool,
+        /// Also the permission rules for the store and az
+        #[arg(long)]
+        permissions: bool,
+        /// Also the link to the global rules file, as `az rules install`
+        #[arg(long)]
+        rules: bool,
     },
 }
 
@@ -813,13 +819,49 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
             unreachable!("handled above")
         }
         Command::Hooks {
-            action: HooksAction::Install { agent, all },
+            action:
+                HooksAction::Install {
+                    agent,
+                    all,
+                    permissions,
+                    rules: link_rules,
+                },
         } => {
             let user_home = a3t_core::home::user_home()?;
-            chosen_agents(agent, all)?
-                .into_iter()
-                .map(|agent| hooks_install::install(agent, &user_home))
-                .collect::<a3t_core::Result<Vec<_>>>()?
+            let agents = chosen_agents(agent, all)?;
+            // Every change is judged before the first write, so a refusal
+            // leaves each agent as it was.
+            let mut edits = hooks_install::Edits::default();
+            let mut lines = Vec::new();
+            // The hooks go into the plan first, so they are written before
+            // the permission rules.
+            for &agent in &agents {
+                lines.push(hooks_install::plan(&mut edits, agent, &user_home)?);
+                if permissions {
+                    lines.push(permissions_install::plan(
+                        &mut edits, &home, agent, &user_home,
+                    )?);
+                }
+                if link_rules {
+                    rules::check_global(&home, agent, &user_home)?;
+                }
+            }
+            for &agent in agents.iter().filter(|_| link_rules) {
+                let target = rules::global_target(agent, &user_home);
+                if edits.touches(&target) {
+                    return Err(a3t_core::Error::new(format!(
+                        "{} is one file with a settings file of this install, so nothing was written",
+                        target.display()
+                    )));
+                }
+            }
+            edits.write()?;
+            if link_rules {
+                for &agent in &agents {
+                    lines.push(rules::install_global(&home, agent, &user_home)?);
+                }
+            }
+            lines
         }
         Command::Rules {
             action: RulesAction::Install { agent, all },

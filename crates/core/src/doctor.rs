@@ -47,6 +47,9 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
         lines.extend(crate::skills::global_status(home, &user_home));
     }
     lines.extend(hook_lines());
+    if let Ok(user_home) = crate::home::user_home() {
+        lines.extend(crate::permissions_install::doctor_lines(home, &user_home));
+    }
     lines.extend(agent_lines());
     if let Ok(path) = crate::ignore::excludes_file() {
         lines.push(format!("global ignore: {}", path.display()));
@@ -211,7 +214,22 @@ fn hook_lines() -> Vec<String> {
         .into_iter()
         .map(|agent| {
             let found = present(agent, &user_home);
-            if found.is_empty() {
+            if let Some((setting, file)) = crate::hooks_install::turned_off(agent, &user_home) {
+                format!(
+                    "{} hooks: turned off by {setting} in {}, so the guard does not run",
+                    agent.name(),
+                    file.display()
+                )
+            } else if agent == crate::hooks_install::Agent::Codex
+                && !found.is_empty()
+                && let untrusted = crate::hooks_install::codex_untrusted(&user_home)
+                && !untrusted.is_empty()
+            {
+                format!(
+                    "codex hooks: not trusted yet: {}. Run /hooks in Codex and trust them, they do not run until then",
+                    untrusted.join(", ")
+                )
+            } else if found.is_empty() {
                 format!(
                     "{name} hooks: none, run `az hooks install {name}`",
                     name = agent.name()
