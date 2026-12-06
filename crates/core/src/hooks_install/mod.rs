@@ -84,11 +84,29 @@ pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String>
 }
 
 /// The new text of each settings file, judged in full before the first
-/// write. Two names for one file share one entry, so each change sees the
-/// change before it.
+/// write. Each file has one name in a plan: a second name for it is refused,
+/// because two agents that share a file would undo each other's entries.
 #[derive(Default)]
 pub struct Edits {
-    files: Vec<(PathBuf, String, String)>,
+    files: Vec<Planned>,
+}
+
+struct Planned {
+    name: PathBuf,
+    real: PathBuf,
+    first: String,
+    last: String,
+}
+
+// The file behind `file`, with each link followed, also for a file that does
+// not exist yet.
+fn real_path(file: &Path) -> std::result::Result<PathBuf, String> {
+    if std::fs::canonicalize(file).is_err()
+        && std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err("the link points to a file that does not exist".into());
+    }
+    Ok(crate::secrets::guard::resolve_with_ancestor(file).unwrap_or_else(|| file.to_path_buf()))
 }
 
 impl Edits {
@@ -103,16 +121,14 @@ impl Edits {
             |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
         // A settings file can be a link into a dotfiles repo. The write goes
         // to the file behind it, so the link stays.
-        let real = match std::fs::canonicalize(file) {
-            Ok(real) => real,
-            Err(_) if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) => {
-                return Err(refuse(
-                    "the link points to a file that does not exist".into(),
-                ));
+        let real = real_path(file).map_err(refuse)?;
+        let index = match self.files.iter().position(|p| p.real == real) {
+            Some(i) if self.files[i].name != file => {
+                return Err(refuse(format!(
+                    "it is one file with {}, and two agents cannot share it",
+                    self.files[i].name.display()
+                )));
             }
-            Err(_) => file.to_path_buf(),
-        };
-        let index = match self.files.iter().position(|(r, _, _)| *r == real) {
             Some(i) => i,
             None => {
                 let text = match std::fs::read_to_string(&real) {
@@ -122,11 +138,16 @@ impl Edits {
                         return Err(Error::new(format!("cannot read {}: {e}", file.display())));
                     }
                 };
-                self.files.push((real, text.clone(), text));
+                self.files.push(Planned {
+                    name: file.to_path_buf(),
+                    real,
+                    first: text.clone(),
+                    last: text,
+                });
                 self.files.len() - 1
             }
         };
-        let before = self.files[index].2.clone();
+        let before = self.files[index].last.clone();
         let after = update(&before).map_err(refuse)?;
         if after == before {
             return Ok(false);
@@ -136,20 +157,25 @@ impl Edits {
         if update(&after).as_deref() != Ok(after.as_str()) {
             return Err(refuse("the new file did not read back as written".into()));
         }
-        self.files[index].2 = after;
+        self.files[index].last = after;
         Ok(true)
+    }
+
+    /// Tells whether this plan writes the file behind `path`.
+    pub fn touches(&self, path: &Path) -> bool {
+        real_path(path).is_ok_and(|real| self.files.iter().any(|p| p.real == real))
     }
 
     /// Writes each file whose text changed, one time.
     pub fn write(self) -> Result<()> {
-        for (real, first, last) in self.files {
-            if first == last {
+        for planned in self.files {
+            if planned.first == planned.last {
                 continue;
             }
-            if let Some(parent) = real.parent() {
+            if let Some(parent) = planned.real.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            replace(&real, &last)?;
+            replace(&planned.real, &planned.last)?;
         }
         Ok(())
     }

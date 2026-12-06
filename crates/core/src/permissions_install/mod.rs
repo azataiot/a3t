@@ -28,6 +28,7 @@ impl Places {
     // anchor is a pattern, and a pattern character there would let the rule
     // reach other folders.
     fn rule_path(&self, path: &Path) -> std::result::Result<String, String> {
+        exact(path)?;
         let (anchor, rest) = match path.strip_prefix(&self.user_home) {
             Ok(rest) => ("~/", rest),
             Err(_) => ("/", path),
@@ -43,6 +44,7 @@ impl Places {
     }
 
     fn dir_path(&self, path: &Path) -> std::result::Result<String, String> {
+        exact(path)?;
         Ok(match path.strip_prefix(&self.user_home) {
             Ok(rest) => format!("~/{}", exact(rest)?),
             Err(_) => exact(path)?.to_string(),

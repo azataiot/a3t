@@ -42,7 +42,7 @@ const WORD_BREAKS: &str = "'\"`;|&<>()=";
 // Resolves a path by following links on the path itself or on its nearest
 // existing ancestor, so a write to a not-yet-existing file inside a linked
 // key folder (including paths with `..` in the missing tail) is still caught.
-fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
     if let Ok(real) = std::fs::canonicalize(path) {
         return Some(real);
     }

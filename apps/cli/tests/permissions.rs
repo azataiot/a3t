@@ -573,3 +573,99 @@ fn install_codex_keeps_each_line_end_as_it_was() {
     );
     assert!(after.ends_with("network_access = true\r\n"), "{after:?}");
 }
+
+#[test]
+fn a_rules_file_whose_first_line_only_starts_like_ours_is_the_owners() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let file = user_file(&s, ".codex/rules/a3t.rules");
+    let head = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    let theirs = format!(
+        "{head} Local copy only.\nprefix_rule(pattern=[\"git\", \"push\"], decision=\"forbidden\")\n"
+    );
+    write(&file, &theirs);
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+}
+
+#[test]
+fn two_agents_that_share_a_folder_are_refused() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    std::fs::create_dir_all(user_file(&s, ".codex")).unwrap();
+    std::os::unix::fs::symlink(user_file(&s, ".codex"), user_file(&s, ".grok")).unwrap();
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "--all", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("one file"), "{}", stderr(&out));
+    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/config.toml")).is_err());
+    assert!(std::fs::symlink_metadata(user_file(&s, ".claude/settings.json")).is_err());
+}
+
+#[test]
+fn settings_that_are_one_file_for_two_agents_are_refused() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let shared = s.root.join("dotfiles/hooks.json");
+    write(&shared, "{}\n");
+    for name in [".claude/settings.json", ".codex/hooks.json"] {
+        let file = user_file(&s, name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&shared, &file).unwrap();
+    }
+    let out = s.az("alpha", &s.root, &["hooks", "install", "--all"]);
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "{}\n");
+}
+
+#[test]
+fn settings_that_are_the_rules_link_are_refused() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
+    let rules = user_file(&s, ".claude/CLAUDE.md");
+    write(&rules, "");
+    std::os::unix::fs::symlink(&rules, user_file(&s, ".claude/settings.json")).unwrap();
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "claude", "--permissions", "--rules"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&rules).unwrap(), "");
+    assert!(std::fs::symlink_metadata(user_file(&s, ".claude/CLAUDE.md.before-a3t")).is_err());
+}
+
+#[test]
+fn a_new_sandbox_table_keeps_a_missing_last_newline() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".codex/config.toml");
+    write(&file, "model = \"x\"");
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(!after.ends_with('\n'), "{after:?}");
+    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+}

@@ -844,6 +844,15 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
                     rules::check_global(&home, agent, &user_home)?;
                 }
             }
+            for &agent in agents.iter().filter(|_| link_rules) {
+                let target = rules::global_target(agent, &user_home);
+                if edits.touches(&target) {
+                    return Err(a3t_core::Error::new(format!(
+                        "{} is one file with a settings file of this install, so nothing was written",
+                        target.display()
+                    )));
+                }
+            }
             edits.write()?;
             if link_rules {
                 for &agent in &agents {

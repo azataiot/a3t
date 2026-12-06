@@ -26,7 +26,7 @@ fn rules() -> String {
 // The whole file belongs to a3t. A file of that name without the head line
 // is the owner's, so it stays.
 pub fn rules_updated(text: &str) -> Result<String, String> {
-    if text.is_empty() || text.starts_with(HEAD) {
+    if text.is_empty() || text.lines().next() == Some(HEAD) {
         Ok(rules())
     } else {
         Err("this file has no a3t head line, so it is the owner's and stays as it is".into())
@@ -156,16 +156,18 @@ pub fn config_updated(text: &str, root: &str) -> Result<String, String> {
     let candidates: Vec<Lines> = match &current {
         None => {
             let mut out = lines.clone();
-            if let Some(last) = out.last_mut() {
-                if last.1.is_empty() {
+            let last_end = match out.last_mut() {
+                Some(last) if last.1.is_empty() => {
                     last.1 = newline.to_string();
+                    ""
                 }
-                if !last.0.trim().is_empty() {
-                    out.push((String::new(), newline.to_string()));
-                }
+                _ => newline,
+            };
+            if out.last().is_some_and(|l| !l.0.trim().is_empty()) {
+                out.push((String::new(), newline.to_string()));
             }
             out.push((format!("[{TABLE}]"), newline.to_string()));
-            out.push((format!("{KEY} = [{quoted}]"), newline.to_string()));
+            out.push((format!("{KEY} = [{quoted}]"), last_end.to_string()));
             vec![out]
         }
         // A header line can also sit inside a string. The parse below keeps
