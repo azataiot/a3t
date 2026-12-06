@@ -64,7 +64,16 @@ impl Places {
     fn codex_roots(&self) -> std::result::Result<Vec<String>, String> {
         crate::home::AGENT_FOLDERS
             .iter()
-            .map(|f| exact(&self.store.join(f)).map(String::from))
+            .map(|f| {
+                let root = self.store.join(f);
+                if reaches(&root, &self.vault) {
+                    return Err(format!(
+                        "{} reaches the vault, so it gets no write grant",
+                        root.display()
+                    ));
+                }
+                exact(&root).map(String::from)
+            })
             .collect()
     }
 }

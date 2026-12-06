@@ -892,3 +892,28 @@ fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
     assert!(doctor.contains("claude hooks: "), "{doctor}");
     assert!(!doctor.contains("claude hooks: none"), "{doctor}");
 }
+
+#[test]
+fn a_store_folder_that_links_into_the_vault_is_refused() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let store = s.a3t_home("alpha");
+    let skills = store.join("skills");
+    if skills.exists() {
+        std::fs::remove_dir_all(&skills).unwrap();
+    }
+    std::os::unix::fs::symlink(store.join("vault"), &skills).unwrap();
+
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("reaches the vault"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/config.toml")).is_err());
+}
