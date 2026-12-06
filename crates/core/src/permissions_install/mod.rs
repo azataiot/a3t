@@ -148,6 +148,9 @@ pub fn doctor_lines(home: &Home, user_home: &Path) -> Vec<String> {
                 Agent::Agy | Agent::Grok => return None,
             };
             let name = agent.name();
+            if agent == Agent::Codex && codex::profile(&read(&files[0])) {
+                return Some(format!("{name} permissions: {}", codex::PROFILE_NOTE));
+            }
             if agent == Agent::Codex
                 && let Some(root) = codex::writable(&read(&files[0]))
                     .into_iter()

@@ -131,8 +131,20 @@ fn edit_at(lines: &Lines, h: usize, quoted: &str, empty: bool, newline: &str) ->
 
 // The file is edited as text, so the owner's comments, order and line ends
 // stay. A parse of the result must show that only the list changed.
+const PROFILE: &str = "default_permissions";
+pub const PROFILE_NOTE: &str = "default_permissions selects a permissions profile, and Codex ignores writable_roots there. Add the store folders to that profile by hand";
+
+// With a permissions profile, a grant in writable_roots does nothing, and a
+// report of success would be false.
+pub fn profile(config: &str) -> bool {
+    parsed(config).is_ok_and(|t| t.contains_key(PROFILE))
+}
+
 pub fn config_updated(text: &str, wanted: &[String]) -> Result<String, String> {
     let before = parsed(text)?;
+    if before.contains_key(PROFILE) {
+        return Err(PROFILE_NOTE.into());
+    }
     let current = roots(&before)?;
     let present = current.clone().unwrap_or_default();
     let new: Vec<&String> = wanted.iter().filter(|w| !present.contains(w)).collect();

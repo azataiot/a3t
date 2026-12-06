@@ -771,3 +771,34 @@ fn codex_home_names_the_profile_that_install_and_doctor_use() {
     let doctor = stdout(&az(&["doctor"]));
     assert!(doctor.contains("codex permissions: store, az"), "{doctor}");
 }
+
+#[test]
+fn a_codex_permissions_profile_is_refused_and_named_by_doctor() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".codex/config.toml");
+    let text = "default_permissions = \":workspace\"\n";
+    write(&file, text);
+
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("default_permissions"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/hooks.json")).is_err());
+
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains(
+            "codex permissions: default_permissions selects a permissions profile, and Codex ignores writable_roots there"
+        ),
+        "{doctor}"
+    );
+}
