@@ -812,17 +812,25 @@
     });
   }
 
+  document.addEventListener("input", function (event) {
+    if (event.target.matches(".q-custom-text")) {
+      event.target.closest(".q-custom").querySelector("[name=choices]").checked = true;
+    }
+  });
+
   function questionDraft(card) {
     var choices = Array.from(card.querySelectorAll("[name=choices]"));
     var note = card.querySelector(".q-note");
+    var custom = card.elements.custom_choice;
     return {
       id: card.id,
       schema: JSON.stringify([
         card.querySelector("legend").textContent, card.classList.contains("is-answered"),
-        choices.map(input => [input.type, input.value, input.defaultChecked]), note.defaultValue
+        choices.map(input => [input.type, input.value, input.defaultChecked]), note.defaultValue, custom?.defaultValue
       ]),
-      dirty: choices.some(input => input.checked !== input.defaultChecked) || note.value !== note.defaultValue,
+      dirty: choices.some(input => input.checked !== input.defaultChecked) || note.value !== note.defaultValue || custom?.value !== custom?.defaultValue,
       selected: choices.filter(input => input.checked).map(input => input.value),
+      custom: custom?.value,
       note: note.value
     };
   }
@@ -841,6 +849,7 @@
       var cardToRestore = document.getElementById(draft.id);
       if (!cardToRestore || questionDraft(cardToRestore).schema !== draft.schema) continue;
       cardToRestore.querySelectorAll("[name=choices]").forEach(input => { input.checked = draft.selected.includes(input.value); });
+      if (cardToRestore.elements.custom_choice) cardToRestore.elements.custom_choice.value = draft.custom;
       cardToRestore.querySelector(".q-note").value = draft.note;
     }
     requestAnimationFrame(() => focusQuestion(document.getElementById(location.hash.slice(1)) || document.getElementById("a3t_review-questions")));

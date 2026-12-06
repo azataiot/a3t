@@ -9,7 +9,12 @@ async function check() {
     const page = await browser.newPage();
     await page.goto(url);
     const card = key => page.locator('[data-question="' + key + '"]');
-    await card("later").locator("[value=No]").check();
+    const custom = key => card(key).getByRole("textbox", { name: "Write my own answer" });
+    const customRadio = key => card(key).getByRole("radio", { name: "Write my own answer" });
+    const answer = 'Review "A & B" <later> \u{626}\u{6c7}\u{64a}\u{63a}\u{6c7}\u{631}\u{686}\u{6d5}';
+    const listedCheck = card("later").getByRole("checkbox", { name: "Worker" });
+    await listedCheck.check();
+    await custom("later").fill(answer);
     await card("later").locator(".q-note").fill("Pending confirmation");
     const source = readFileSync(file, "utf8");
     const inserted = ":::question key=added mode=boolean\nAdd a check?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n\n";
@@ -18,9 +23,46 @@ async function check() {
     await card("first").locator(".q-save").click();
     await page.waitForFunction(() => document.activeElement.dataset.question === "added", { }, { timeout: 5000 });
     assert.equal(await card("first").locator("summary").isVisible(), true);
-    assert.equal(await card("later").locator("[value=No]").isChecked(), true);
+    assert.equal(await listedCheck.isChecked(), true);
+    assert.equal(await card("later").getByRole("checkbox", { name: "Write my own answer" }).isChecked(), true);
+    assert.equal(await custom("later").inputValue(), answer);
     assert.equal(await card("later").locator(".q-note").inputValue(), "Pending confirmation");
     assert.match(await page.locator("#a3t_review-questions").innerText(), /2 open/);
+
+    await card("later").locator(".q-save").click();
+    const multiSummary = card("later").locator("summary");
+    await multiSummary.filter({ hasText: "Worker, " + answer }).waitFor();
+    assert.ok((await multiSummary.textContent()).includes("Pending confirmation"));
+    await card("first").locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await card("first").getByRole("radio", { name: "Yes" }).focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await custom("first").evaluate(input => input === document.activeElement), true);
+    await page.keyboard.insertText(answer);
+    assert.equal(await customRadio("first").isChecked(), true);
+    await page.keyboard.press("Enter");
+    const summary = card("first").locator("summary");
+    await page.waitForFunction(text => document.querySelector('[data-question="first"] summary').textContent.includes(text), answer);
+    await page.reload();
+    await summary.click();
+    assert.equal(await custom("first").inputValue(), answer);
+    await custom("first").fill("After sign-off");
+    await card("first").getByRole("button", { name: "Update answer" }).click();
+    await summary.filter({ hasText: "After sign-off" }).waitFor();
+    await summary.click();
+    await card("first").getByRole("radio", { name: "No", exact: true }).check();
+    await card("first").locator(".q-save").click();
+    await summary.filter({ hasText: "No" }).waitFor();
+    assert.ok(!(await summary.textContent()).includes("After sign-off"));
+
+    const plain = await browser.newPage({ javaScriptEnabled: false });
+    await plain.goto(url);
+    const plainCard = plain.locator('[data-question="added"]');
+    await plainCard.getByRole("radio", { name: "Write my own answer" }).check();
+    await plainCard.getByRole("textbox", { name: "Write my own answer" }).fill(answer);
+    await plainCard.locator(".q-save").click();
+    await plainCard.locator("summary").filter({ hasText: answer }).waitFor();
+    await plain.close();
   } finally {
     await browser.close();
   }

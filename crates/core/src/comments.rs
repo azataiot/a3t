@@ -131,6 +131,8 @@ pub enum Event {
         author: String,
         choices: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        custom_choice: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
 }
@@ -200,7 +202,17 @@ pub struct QuestionAnswer {
     pub at: String,
     pub author: String,
     pub choices: Vec<String>,
+    pub custom_choice: Option<String>,
     pub note: String,
+}
+
+impl QuestionAnswer {
+    pub fn listed_choices(&self) -> &[String] {
+        match self.choices.split_last() {
+            Some((last, listed)) if self.custom_choice.as_ref() == Some(last) => listed,
+            _ => &self.choices,
+        }
+    }
 }
 
 // The threads that could be read, and every event file that could not, so a
@@ -459,6 +471,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
             at,
             author,
             choices,
+            custom_choice,
             note,
         } = event
         {
@@ -468,6 +481,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 at: at.clone(),
                 author: author.clone(),
                 choices: choices.clone(),
+                custom_choice: custom_choice.clone(),
                 note: note.clone().unwrap_or_default(),
             };
             if let Some(slot) = questions.iter_mut().find(|q| q.question == *question) {
@@ -737,13 +751,34 @@ pub fn answer_question(
     choices: Vec<String>,
     note: &str,
 ) -> Result<String> {
+    answer_question_with_custom(dir, question, author, choices, None, note)
+}
+
+pub fn answer_question_with_custom(
+    dir: &Path,
+    question: &str,
+    author: &str,
+    choices: Vec<String>,
+    custom_choice: Option<&str>,
+    note: &str,
+) -> Result<String> {
     check_question_key(question)?;
-    let choices: Vec<String> = choices
+    let mut choices: Vec<String> = choices
         .into_iter()
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
         .collect();
     let note = note.trim();
+    let custom_choice = custom_choice.map(str::trim);
+    if let Some(custom) = custom_choice {
+        if custom.is_empty() {
+            return Err(Error::new("write your answer before saving"));
+        }
+        if choices.iter().any(|choice| choice == custom) {
+            return Err(Error::new("each selected answer must be different"));
+        }
+        choices.push(custom.to_string());
+    }
     if choices.is_empty() && note.is_empty() {
         return Err(Error::new("pick a choice or write a note"));
     }
@@ -758,6 +793,7 @@ pub fn answer_question(
             at,
             author: author.to_string(),
             choices,
+            custom_choice: custom_choice.map(str::to_string),
             note: (!note.is_empty()).then(|| note.to_string()),
         },
     )?;

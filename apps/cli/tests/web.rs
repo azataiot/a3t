@@ -4448,9 +4448,91 @@ fn typed_questions_validate_and_guide_both_scopes() {
             ),
             303
         );
+        let custom =
+            "Review \"A & B\" <later> \u{626}\u{6c7}\u{64a}\u{63a}\u{6c7}\u{631}\u{686}\u{6d5}";
+        let replacement = [
+            ("question", "ready"),
+            ("choices", ""),
+            ("custom_choice", custom),
+            ("note", "Ask on Monday"),
+        ];
+        assert_eq!(
+            post(&server, &target, &replacement),
+            303,
+            "replace saved Yes with a custom answer"
+        );
+        let events = if url.starts_with("/u/") {
+            home.join("user")
+        } else {
+            home.join("projects/myapp")
+        }
+        .join("docs/decisions/comments");
+        let count = || std::fs::read_dir(&events).unwrap().count();
+        let saved_count = count();
+        assert_eq!(post(&server, &target, &replacement), 303);
+        for form in [
+            vec![
+                ("question", "ready"),
+                ("choices", ""),
+                ("custom_choice", "  "),
+            ],
+            vec![
+                ("question", "ready"),
+                ("choices", "Yes"),
+                ("choices", ""),
+                ("custom_choice", custom),
+            ],
+            vec![
+                ("question", "checks"),
+                ("choices", "API"),
+                ("choices", ""),
+                ("custom_choice", " API "),
+            ],
+            vec![
+                ("question", "checks"),
+                ("choices", ""),
+                ("choices", ""),
+                ("custom_choice", custom),
+            ],
+        ] {
+            assert_eq!(post(&server, &target, &form), 400);
+        }
+        assert_eq!(count(), saved_count);
+        let mut args = vec!["comments", "decisions"];
+        if url.starts_with("/u/") {
+            args.push("--user");
+        }
+        let expected = format!("{custom} \u{b7} note: Ask on Monday");
+        let listed = stdout(&s.az("alpha", &repo, &args));
+        assert!(listed.contains(&expected), "{listed}");
         let (_, page) = get(&server, url);
         assert!(page.contains("All questions answered"));
         assert!(page.contains("API, Worker"));
+        assert!(!page.contains(custom));
+        assert!(page.contains(custom.split_whitespace().last().unwrap()));
+
+        let multi = [
+            ("question", "checks"),
+            ("choices", ""),
+            ("custom_choice", "  Write my own answer  "),
+        ];
+        assert_eq!(post(&server, &target, &multi), 303);
+        let mut mixed = multi.to_vec();
+        mixed.extend([("choices", "API"), ("choices", "Worker")]);
+        assert_eq!(post(&server, &target, &mixed), 303);
+        assert_eq!(
+            post(&server, &format!("{url}/send"), &[("verdict", "approve")]),
+            303
+        );
+        args[0] = "review";
+        args.extend(["--poll", "1", "--timeout", "10"]);
+        let review = s.az("alpha", &repo, &args);
+        assert_ok(&review);
+        let round = stdout(&review);
+        assert!(
+            round.contains(&expected) && round.contains("API, Worker, Write my own answer"),
+            "{round}"
+        );
     }
     assert!(
         s.az("alpha", &repo, &["docs", "check", "decisions"])
@@ -4471,6 +4553,58 @@ fn typed_questions_validate_and_guide_both_scopes() {
         error.contains("line 7") && error.contains("ready") && error.contains("exactly one"),
         "{error}"
     );
+}
+
+#[test]
+fn writing_an_answer_keeps_its_origin_when_the_options_change() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    let source = ":::question key=when mode=single\nWhen?\n- [ ] Now (Recommended)\n- [ ] Later\n:::\n\n:::question key=why\nWhy?\n:::\n";
+    doc(&home, "myapp", "timing", "plan", "draft", source);
+    let server = serve(&s, "alpha");
+    let url = "/p/myapp/docs/timing";
+    let target = format!("{url}/question");
+    assert_eq!(
+        post(
+            &server,
+            &target,
+            &[("question", "why"), ("note", "Context only")]
+        ),
+        303
+    );
+    let listed = [
+        ("question", "when"),
+        ("choices", "Later"),
+        ("custom_choice", "Ignored draft"),
+    ];
+    assert_eq!(post(&server, &target, &listed), 303);
+    let new_source = source.replace("- [ ] Later", "- [ ] Next week");
+    doc(&home, "myapp", "timing", "plan", "draft", &new_source);
+    let page = get(&server, url).1;
+    assert!(!page.contains("value=\"Later\"") && !page.contains("Ignored draft"));
+    assert!(page.contains("Context only"));
+    assert_eq!(post(&server, &target, &listed), 400);
+    assert_eq!(
+        post(
+            &server,
+            &target,
+            &[
+                ("question", "when"),
+                ("choices", ""),
+                ("custom_choice", "Later")
+            ]
+        ),
+        303
+    );
+    doc(&home, "myapp", "timing", "plan", "draft", source);
+    let page = get(&server, url).1;
+    assert!(page.contains("name=\"choices\" value=\"\" checked"));
+    assert!(!page.contains("value=\"Later\" required checked"));
+    assert_eq!(post(&server, &target, &listed), 303);
+    let page = get(&server, url).1;
+    assert!(page.contains("value=\"Later\" required checked"));
+    assert!(!page.contains("name=\"choices\" value=\"\" checked"));
 }
 
 #[test]
@@ -4645,8 +4779,11 @@ fn saving_after_a_document_edit_focuses_the_inserted_question() {
     let s = Sandbox::new();
     s.setup("alpha");
     let home = s.a3t_home("alpha");
-    let body = ["first", "later"].map(|key| format!(":::question key={key} mode=boolean\nContinue?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n")).join("\n");
-    doc(&home, "myapp", "method", "plan", "draft", &body);
+    let body = concat!(
+        ":::question key=first mode=boolean\nContinue?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n\n",
+        ":::question key=later mode=multiple\nWhich checks?\n- [ ] API (Recommended)\n- [ ] Worker\n:::\n",
+    );
+    doc(&home, "myapp", "method", "plan", "draft", body);
     let server = serve(&s, "alpha");
     let status = std::process::Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/question-revision.cjs"))
