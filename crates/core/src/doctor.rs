@@ -214,7 +214,13 @@ fn hook_lines() -> Vec<String> {
         .into_iter()
         .map(|agent| {
             let found = present(agent, &user_home);
-            if found.is_empty() {
+            if let Some((setting, file)) = crate::hooks_install::turned_off(agent, &user_home) {
+                format!(
+                    "{} hooks: turned off by {setting} in {}, so the guard does not run",
+                    agent.name(),
+                    file.display()
+                )
+            } else if found.is_empty() {
                 format!(
                     "{name} hooks: none, run `az hooks install {name}`",
                     name = agent.name()

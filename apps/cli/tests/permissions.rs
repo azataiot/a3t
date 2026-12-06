@@ -802,3 +802,44 @@ fn a_codex_permissions_profile_is_refused_and_named_by_doctor() {
         "{doctor}"
     );
 }
+
+#[test]
+fn turned_off_hooks_stop_the_permissions_and_show_in_doctor() {
+    for (agent, path, text, setting) in [
+        (
+            "claude",
+            ".claude/settings.json",
+            "{\"disableAllHooks\": true}\n",
+            "disableAllHooks",
+        ),
+        (
+            "codex",
+            ".codex/config.toml",
+            "[features]\nhooks = false\n",
+            "features.hooks",
+        ),
+    ] {
+        let s = Sandbox::new();
+        s.setup("alpha");
+        let file = user_file(&s, path);
+        write(&file, text);
+
+        let out = s.az(
+            "alpha",
+            &s.root,
+            &["hooks", "install", agent, "--permissions"],
+        );
+        assert!(!out.status.success(), "{agent}");
+        assert!(stderr(&out).contains(setting), "{}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+        let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+        assert!(
+            doctor.contains(&format!(
+                "{agent} hooks: turned off by {setting} in {}",
+                file.display()
+            )),
+            "{doctor}"
+        );
+    }
+}

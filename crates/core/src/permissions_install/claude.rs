@@ -38,6 +38,9 @@ fn parsed(text: &str) -> Result<Value, String> {
 }
 
 pub fn updated(text: &str, places: &Places) -> Result<String, String> {
+    if crate::hooks_install::claude_off(text) {
+        return Err("disableAllHooks turns the hooks off, so the guard would not run".into());
+    }
     let entries = entries(places)?;
     let mut root = parsed(text)?;
     let before = root.clone();

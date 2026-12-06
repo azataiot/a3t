@@ -265,6 +265,39 @@ fn stage(real: &Path, text: &str) -> Result<crate::fs_util::Staged> {
     crate::fs_util::stage(real, text.as_bytes(), Some(mode))
 }
 
+/// Tells whether the Claude settings turn every hook off.
+pub(crate) fn claude_off(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|v| v.get("disableAllHooks") == Some(&serde_json::Value::Bool(true)))
+}
+
+/// Tells whether the Codex config turns the hooks feature off.
+pub(crate) fn codex_off(text: &str) -> bool {
+    text.parse::<toml::Table>().is_ok_and(|t| {
+        t.get("features")
+            .and_then(|f| f.get("hooks"))
+            .and_then(|h| h.as_bool())
+            == Some(false)
+    })
+}
+
+/// The setting and the file that turn the hooks of `agent` off, if any. A
+/// guard in a file the agent does not run protects nothing.
+pub fn turned_off(agent: Agent, user_home: &Path) -> Option<(&'static str, PathBuf)> {
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    match agent {
+        Agent::Claude => {
+            let file = agent.file(user_home);
+            claude_off(&read(&file)).then_some(("disableAllHooks", file))
+        }
+        Agent::Codex => {
+            let file = crate::home::codex_home(user_home).join("config.toml");
+            codex_off(&read(&file)).then_some(("features.hooks", file))
+        }
+        Agent::Agy | Agent::Grok => None,
+    }
+}
+
 // What the installer would leave unchanged is what is installed. A marker
 // somewhere else in the file does not count.
 pub fn present(agent: Agent, user_home: &Path) -> Vec<&'static str> {

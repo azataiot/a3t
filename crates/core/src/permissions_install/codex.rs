@@ -142,6 +142,9 @@ pub fn profile(config: &str) -> bool {
 
 pub fn config_updated(text: &str, wanted: &[String]) -> Result<String, String> {
     let before = parsed(text)?;
+    if crate::hooks_install::codex_off(text) {
+        return Err("features.hooks turns the hooks off, so the guard would not run".into());
+    }
     if before.contains_key(PROFILE) {
         return Err(PROFILE_NOTE.into());
     }
