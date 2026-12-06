@@ -4656,3 +4656,129 @@ fn saving_after_a_document_edit_focuses_the_inserted_question() {
         .unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn non_page_routes_carry_framing_and_hardening_headers_while_pages_stay_as_configured() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    let repo = s.repo("myapp", "[project]\nname = \"myapp\"\n");
+    assert_ok(&s.az("alpha", &repo, &["init"]));
+
+    doc(&home, "myapp", "plan", "plan", "draft", "# Plan");
+    write(
+        &home.join("projects/myapp/docs/plan/view.html"),
+        "<p>view</p>",
+    );
+    write(&home.join("projects/myapp/docs/plan/note.txt"), "plain");
+    write(
+        &home.join("user/docs/note/index.md"),
+        "---\ntitle: Note\n---\n\nHi\n",
+    );
+    let page_src = s.root.join("dash.html");
+    write(&page_src, "<!doctype html><p>dash</p>");
+    let page_arg = page_src.display().to_string();
+    assert_ok(&s.az("alpha", &repo, &["pages", "add", "dash", &page_arg]));
+
+    let server = serve_with(
+        &s,
+        "alpha",
+        &[
+            "--allow-host",
+            "a3t.example",
+            "--pages-host",
+            "pages.a3t.example",
+        ],
+    );
+
+    for path in [
+        "/",
+        "/search",
+        "/p/myapp",
+        "/p/myapp/docs/plan",
+        "/u/docs/note",
+        "/assets/ui-feedback.js",
+        "/nope",
+    ] {
+        let (_, headers, _) = fetch(&server, path);
+        assert_eq!(header(&headers, "x-frame-options"), Some("DENY"), "{path}");
+        assert_eq!(
+            header(&headers, "content-security-policy"),
+            Some("frame-ancestors 'none'"),
+            "{path}"
+        );
+        assert_eq!(
+            header(&headers, "x-content-type-options"),
+            Some("nosniff"),
+            "{path}"
+        );
+        assert_eq!(
+            header(&headers, "referrer-policy"),
+            Some("same-origin"),
+            "{path}"
+        );
+    }
+
+    // Doc attachments keep their sandbox CSP while also gaining framing and referrer headers.
+    let (status, headers, _) = fetch(&server, "/p/myapp/docs/plan/files/view.html");
+    assert_eq!(status, 200);
+    assert_eq!(
+        header(&headers, "content-security-policy"),
+        Some("sandbox allow-scripts allow-forms allow-popups")
+    );
+    assert_eq!(header(&headers, "x-frame-options"), Some("DENY"));
+    assert_eq!(header(&headers, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(header(&headers, "referrer-policy"), Some("same-origin"));
+
+    let (status, headers, _) = fetch(&server, "/p/myapp/docs/plan/files/note.txt");
+    assert_eq!(status, 200);
+    assert_eq!(header(&headers, "content-security-policy"), Some("sandbox"));
+    assert_eq!(header(&headers, "x-frame-options"), Some("DENY"));
+    assert_eq!(header(&headers, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(header(&headers, "referrer-policy"), Some("same-origin"));
+
+    // Page routes on --pages-host stay untouched (no CSP, no X-Frame-Options injected).
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let resp = agent
+        .get(&format!("{}/p/myapp/pages/dash/", server.base))
+        .header("Host", "pages.a3t.example")
+        .call()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(resp.headers().get("content-security-policy").is_none());
+    assert!(resp.headers().get("x-frame-options").is_none());
+
+    // Unknown-host 421 error responses also carry the hardening headers.
+    let resp = agent
+        .get(&format!("{}/", server.base))
+        .header("Host", "evil.invalid")
+        .call()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 421);
+    assert_eq!(
+        resp.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("frame-ancestors 'none'")
+    );
+
+    // Main-host sandboxed pages keep their sandbox CSP without non-page middleware injection.
+    let main_only = serve(&s, "alpha");
+    let (status, headers, _) = fetch(&main_only, "/p/myapp/pages/dash/");
+    assert_eq!(status, 200);
+    assert_eq!(
+        header(&headers, "content-security-policy"),
+        Some("sandbox allow-scripts allow-forms allow-popups")
+    );
+    assert_eq!(header(&headers, "x-frame-options"), None);
+}
