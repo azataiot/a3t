@@ -6,8 +6,10 @@ const SECRET_CHANGES: [&str; 3] = ["set", "delete", "rotate"];
 
 // Each entry goes into one list of `permissions`. The group names the entry
 // in `az doctor`.
-fn entries(places: &Places) -> Vec<(&'static str, &'static str, String)> {
-    let store = places.rule_path(&places.store);
+type Entries = Vec<(&'static str, &'static str, String)>;
+
+fn entries(places: &Places) -> Result<Entries, String> {
+    let store = places.rule_path(&places.store)?;
     let mut out = vec![
         ("store", "allow", format!("Read({store}/**)")),
         ("store", "allow", format!("Edit({store}/**)")),
@@ -26,9 +28,9 @@ fn entries(places: &Places) -> Vec<(&'static str, &'static str, String)> {
             out.push(("secrets", "ask", format!("Bash({bin} secrets {verb} *)")));
         }
     }
-    let vault = places.rule_path(&places.vault);
+    let vault = places.rule_path(&places.vault)?;
     out.push(("secrets", "deny", format!("Edit({vault}/**)")));
-    out
+    Ok(out)
 }
 
 fn parsed(text: &str) -> Result<Value, String> {
@@ -39,6 +41,7 @@ fn parsed(text: &str) -> Result<Value, String> {
 }
 
 pub fn updated(text: &str, places: &Places) -> Result<String, String> {
+    let entries = entries(places)?;
     let mut root = parsed(text)?;
     let before = root.clone();
     let permissions = root
@@ -48,7 +51,7 @@ pub fn updated(text: &str, places: &Places) -> Result<String, String> {
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or("\"permissions\" is not an object")?;
-    for (_, key, entry) in entries(places) {
+    for (_, key, entry) in entries {
         let list = permissions
             .entry(key)
             .or_insert_with(|| Value::Array(Vec::new()))
@@ -74,7 +77,9 @@ pub fn present(text: &str, places: &Places) -> Vec<(&'static str, bool)> {
             .and_then(|p| p.get(key)?.as_array())
             .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(entry)))
     };
-    let entries = entries(places);
+    let Ok(entries) = entries(places) else {
+        return vec![("store", false), ("az", false), ("secrets", false)];
+    };
     let mut groups: Vec<(&'static str, bool)> = Vec::new();
     for (group, key, entry) in &entries {
         let found = has(key, entry);

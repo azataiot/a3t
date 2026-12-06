@@ -828,10 +828,17 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
                 },
         } => {
             let user_home = a3t_core::home::user_home()?;
+            let agents = chosen_agents(agent, all)?;
+            // Every file is judged before the first write, so a refusal
+            // leaves each agent as it was.
+            for &agent in &agents {
+                if permissions {
+                    permissions_install::check(&home, agent, &user_home)?;
+                }
+                hooks_install::check_install(agent, &user_home)?;
+            }
             let mut lines = Vec::new();
-            for agent in chosen_agents(agent, all)? {
-                // The permission rules go first: a file they refuse stops
-                // this agent before any hook entry is written.
+            for agent in agents {
                 if permissions {
                     lines.push(permissions_install::install(&home, agent, &user_home)?);
                 }

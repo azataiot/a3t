@@ -1,7 +1,7 @@
 mod claude;
 mod codex;
 
-use crate::hooks_install::{AGENTS, Agent, rewrite};
+use crate::hooks_install::{AGENTS, Agent, check as check_file, rewrite};
 use crate::{Home, Result};
 use std::path::{Path, PathBuf};
 
@@ -22,12 +22,19 @@ impl Places {
     }
 
     // Claude reads `~/x` from the home folder and `//x` from the root. A
-    // single slash is relative to the settings file.
-    fn rule_path(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.user_home) {
-            Ok(rest) => format!("~/{}", rest.display()),
-            Err(_) => format!("/{}", path.display()),
+    // single slash is relative to the settings file. A pattern character in
+    // the path would let the rule reach other folders.
+    fn rule_path(&self, path: &Path) -> std::result::Result<String, String> {
+        let text = path.display().to_string();
+        if text.contains(['*', '?', '[', ']', '{', '}', '\\']) {
+            return Err(format!(
+                "{text} holds a pattern character, so a Claude rule for it is not exact"
+            ));
         }
+        Ok(match path.strip_prefix(&self.user_home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => format!("/{text}"),
+        })
     }
 
     fn dir_path(&self, path: &Path) -> String {
@@ -46,6 +53,21 @@ fn files(agent: Agent, user_home: &Path) -> Vec<PathBuf> {
             user_home.join(".codex/rules/default.rules"),
         ],
         Agent::Agy | Agent::Grok => Vec::new(),
+    }
+}
+
+/// Refuses, with no write, a file that the permission rules cannot go into.
+pub fn check(home: &Home, agent: Agent, user_home: &Path) -> Result<()> {
+    let places = Places::new(home, user_home);
+    let files = files(agent, user_home);
+    match agent {
+        Agent::Claude => check_file(&files[0], &|text| claude::updated(text, &places)),
+        Agent::Codex => {
+            let root = places.store.display().to_string();
+            check_file(&files[0], &|text| codex::config_updated(text, &root))?;
+            check_file(&files[1], &|text| Ok(codex::rules_updated(text)))
+        }
+        Agent::Agy | Agent::Grok => Ok(()),
     }
 }
 

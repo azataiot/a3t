@@ -207,10 +207,154 @@ fn install_codex_adds_the_root_to_an_existing_sandbox_table_and_keeps_comments()
     ));
     assert_eq!(
         writable_roots(&file),
-        vec!["/opt/data".to_string(), store_root(&s)]
+        vec![store_root(&s), "/opt/data".to_string()]
     );
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(after.contains("network_access = true"), "{after}");
+    assert!(after.contains("\"/opt/data\", # shared"), "{after}");
+}
+
+#[test]
+fn install_codex_keeps_crlf_and_a_missing_last_newline() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".codex/config.toml");
+    write(
+        &file,
+        "model = \"x\"\r\n\r\n[sandbox_workspace_write]\r\nnetwork_access = true",
+    );
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        after.matches('\n').count(),
+        after.matches("\r\n").count(),
+        "{after:?}"
+    );
+    assert!(!after.ends_with('\n'), "{after:?}");
+    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+}
+
+#[test]
+fn install_codex_skips_a_header_inside_a_string() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".codex/config.toml");
+    let before = "notes = \"\"\"\n[sandbox_workspace_write]\n\"\"\"\n\n[sandbox_workspace_write]\nnetwork_access = true\n";
+    write(&file, before);
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let table: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(table["notes"].as_str(), Some("[sandbox_workspace_write]\n"));
+    assert_eq!(writable_roots(&file), vec![store_root(&s)]);
+}
+
+#[test]
+fn rules_inside_a_string_do_not_count() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let file = user_file(&s, ".codex/rules/default.rules");
+    let lines = std::fs::read_to_string(&file).unwrap();
+    write(&file, &format!("EXAMPLE = \"\"\"\n{lines}\"\"\"\n"));
+
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(doctor.contains("codex permissions: missing az"), "{doctor}");
+    assert_ok(&s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    ));
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        after.starts_with(&format!("EXAMPLE = \"\"\"\n{lines}\"\"\"\n")),
+        "{after}"
+    );
+    assert_eq!(
+        after.lines().filter(|l| l.ends_with(OWNED)).count(),
+        8,
+        "{after}"
+    );
+}
+
+#[test]
+fn install_refuses_a_link_to_a_missing_file() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let file = user_file(&s, ".codex/config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let target = s.root.join("dotfiles/missing.toml");
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "codex", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains(".codex/config.toml"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(std::fs::read_link(&file).unwrap(), target);
+}
+
+#[test]
+fn a_refusal_in_any_agent_writes_nothing_for_any_agent() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let claude = user_file(&s, ".claude/settings.json");
+    write(&claude, "{\"hooks\": []}");
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "claude", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{\"hooks\": []}");
+
+    std::fs::remove_file(&claude).unwrap();
+    write(&user_file(&s, ".codex/config.toml"), "model = ");
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["hooks", "install", "--all", "--permissions"],
+    );
+    assert!(!out.status.success());
+    assert!(
+        std::fs::symlink_metadata(&claude).is_err(),
+        "claude was written"
+    );
+    assert!(std::fs::symlink_metadata(user_file(&s, ".codex/hooks.json")).is_err());
+}
+
+#[test]
+fn install_refuses_a_store_path_with_a_pattern_character() {
+    let s = Sandbox::new();
+    let store = s.root.join("home/st*re");
+    let out = s
+        .command(
+            env!("CARGO_BIN_EXE_az"),
+            "alpha",
+            &s.root,
+            &["hooks", "install", "claude", "--permissions"],
+        )
+        .env("A3T_HOME", &store)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("st*re"), "{}", stderr(&out));
+    assert!(std::fs::symlink_metadata(user_file(&s, ".claude/settings.json")).is_err());
 }
 
 #[test]

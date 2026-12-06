@@ -80,30 +80,62 @@ pub(crate) fn rewrite(
     file: &Path,
     update: &dyn Fn(&str) -> std::result::Result<String, String>,
 ) -> Result<bool> {
+    let Some((real, after)) = planned(file, update)? else {
+        return Ok(false);
+    };
+    if let Some(parent) = real.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    replace(&real, &after)?;
+    Ok(true)
+}
+
+/// Runs `update` without a write, so a refusal shows before any file changes.
+pub(crate) fn check(
+    file: &Path,
+    update: &dyn Fn(&str) -> std::result::Result<String, String>,
+) -> Result<()> {
+    planned(file, update).map(|_| ())
+}
+
+/// The hook entries refuse a file they cannot read, without a write.
+pub fn check_install(agent: Agent, user_home: &Path) -> Result<()> {
+    check(&agent.file(user_home), &|text| agent.updated(text))
+}
+
+// The file to write and its new text, or None when nothing changes.
+fn planned(
+    file: &Path,
+    update: &dyn Fn(&str) -> std::result::Result<String, String>,
+) -> Result<Option<(PathBuf, String)>> {
+    let refuse =
+        |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
     // A settings file can be a link into a dotfiles repo. The write goes to
     // the file behind it, so the link stays.
-    let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let real = match std::fs::canonicalize(file) {
+        Ok(real) => real,
+        Err(_) if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) => {
+            return Err(refuse(
+                "the link points to a file that does not exist".into(),
+            ));
+        }
+        Err(_) => file.to_path_buf(),
+    };
     let before = match std::fs::read_to_string(&real) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(Error::new(format!("cannot read {}: {e}", file.display()))),
     };
-    let refuse =
-        |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
     let after = update(&before).map_err(refuse)?;
     if after == before {
-        return Ok(false);
+        return Ok(None);
     }
     // A broken settings file stops every session of that agent, so the new
     // text must pass the same parser before it replaces the old file.
     if update(&after).as_deref() != Ok(after.as_str()) {
         return Err(refuse("the new file did not read back as written".into()));
     }
-    if let Some(parent) = real.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    replace(&real, &after)?;
-    Ok(true)
+    Ok(Some((real, after)))
 }
 
 // The new text goes to a file that this call creates, with the mode of the
