@@ -109,6 +109,42 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn replace_dir_atomic(staging: &Path, target: &Path, backup: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(backup).is_ok() {
+        return Err(Error::new(format!(
+            "backup slot {} already exists",
+            backup.display()
+        )));
+    }
+    let old_meta = std::fs::symlink_metadata(target).ok();
+    let had_old = old_meta.is_some();
+    let old_is_dir = old_meta.is_some_and(|m| m.file_type().is_dir());
+    if had_old {
+        std::fs::rename(target, backup)
+            .map_err(|e| Error::new(format!("cannot move {} aside: {e}", target.display())))?;
+    } else if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    if let Err(e) = std::fs::rename(staging, target) {
+        let msg = format!("cannot put {} in place: {e}", target.display());
+        if had_old && let Err(back) = std::fs::rename(backup, target) {
+            return Err(Error::new(format!(
+                "{msg}. The earlier folder could not be restored ({back}): it is at {}",
+                backup.display()
+            )));
+        }
+        return Err(Error::new(msg));
+    }
+    if had_old {
+        if old_is_dir {
+            let _ = std::fs::remove_dir_all(backup);
+        } else {
+            let _ = std::fs::remove_file(backup);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_file_name(format!(".a3t-pending-{}", unique_tag()));
     let mut file = std::fs::File::create_new(&tmp)?;
@@ -122,8 +158,74 @@ pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_private_dir, unique_tag};
+    use super::{ensure_private_dir, replace_dir_atomic, unique_tag};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn replace_dir_atomic_swaps_restores_and_handles_file_targets() {
+        let root = std::env::temp_dir().join(format!("a3t-replace-dir-{}", unique_tag()));
+        let target = root.join("target");
+        let staging = root.join("staging");
+        let backup = root.join("backup");
+
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("old.txt"), "old").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("new.txt"), "new").unwrap();
+
+        // Refuse if backup slot already exists.
+        std::fs::create_dir_all(&backup).unwrap();
+        let err = replace_dir_atomic(&staging, &target, &backup).unwrap_err();
+        assert!(err.to_string().contains("already exists"), "got: {err}");
+        assert_eq!(
+            std::fs::read_to_string(target.join("old.txt")).unwrap(),
+            "old"
+        );
+        std::fs::remove_dir_all(&backup).unwrap();
+
+        replace_dir_atomic(&staging, &target, &backup).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join("new.txt")).unwrap(),
+            "new"
+        );
+        assert!(!target.join("old.txt").exists());
+        assert!(!backup.exists());
+
+        // Missing staging triggers rollback and restores target.
+        let missing = root.join("missing-staging");
+        let err = replace_dir_atomic(&missing, &target, &backup).unwrap_err();
+        assert!(err.to_string().contains("cannot put"), "got: {err}");
+        assert_eq!(
+            std::fs::read_to_string(target.join("new.txt")).unwrap(),
+            "new"
+        );
+        assert!(!backup.exists());
+
+        // Replacing a regular file cleans up the file backup without leaving it behind.
+        let file_target = root.join("was-file");
+        let file_staging = root.join("dir-staging");
+        let file_backup = root.join("file-backup");
+        std::fs::write(&file_target, "plain").unwrap();
+        std::fs::create_dir_all(&file_staging).unwrap();
+        std::fs::write(file_staging.join("index.html"), "<p>hi</p>").unwrap();
+        replace_dir_atomic(&file_staging, &file_target, &file_backup).unwrap();
+        assert!(file_target.is_dir());
+        assert!(!file_backup.exists());
+
+        // Create a brand-new target when none existed before.
+        let fresh_target = root.join("nested/fresh");
+        let fresh_staging = root.join("fresh-staging");
+        let fresh_backup = root.join("fresh-backup");
+        std::fs::create_dir_all(&fresh_staging).unwrap();
+        std::fs::write(fresh_staging.join("ok.txt"), "ok").unwrap();
+        replace_dir_atomic(&fresh_staging, &fresh_target, &fresh_backup).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(fresh_target.join("ok.txt")).unwrap(),
+            "ok"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn ensure_private_dir_refuses_symlink_and_preserves_target_mode() {

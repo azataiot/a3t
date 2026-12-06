@@ -808,23 +808,9 @@ pub fn pull(
     if let Err(e) = result {
         return Err(discard(&staging, e));
     }
-    let had_old = std::fs::symlink_metadata(&target).is_ok();
-    if had_old && let Err(e) = std::fs::rename(&target, &old) {
-        let e = Error::new(format!("cannot move {} aside: {e}", target.display()));
+    if let Err(e) = crate::fs_util::replace_dir_atomic(&staging, &target, &old) {
         return Err(discard(&staging, e));
     }
-    if let Err(e) = std::fs::rename(&staging, &target) {
-        let e = Error::new(format!("cannot put the pull in place: {e}"));
-        let e = discard(&staging, e);
-        if had_old && let Err(back) = std::fs::rename(&old, &target) {
-            return Err(Error::new(format!(
-                "{e}. The earlier folder could not be restored ({back}): it is at {}",
-                old.display()
-            )));
-        }
-        return Err(e);
-    }
-    let _ = std::fs::remove_dir_all(&old);
     let id = folder_id(&target).unwrap_or_default();
     replace_file(
         &mark_of(&target)?,
