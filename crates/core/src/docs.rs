@@ -1446,10 +1446,27 @@ fn detect_inline_callout<'a>(
     Some((cls, label, body_events))
 }
 
+const MAX_CALLOUT_DEPTH: usize = 16;
+
+fn allocate_heading_id(base: &str, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 fn transform_events<'a>(
     raw_events: &[pulldown_cmark::Event<'a>],
     headings: &mut Vec<Heading>,
-    slug_counts: &mut std::collections::HashMap<String, usize>,
+    used_heading_ids: &mut std::collections::HashSet<String>,
+    depth: usize,
 ) -> Vec<pulldown_cmark::Event<'a>> {
     use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd, html};
     use pulldown_cmark_escape::escape_html;
@@ -1477,7 +1494,7 @@ fn transform_events<'a>(
                     inner.push(raw_events[i].clone());
                     i += 1;
                 }
-                let id = unique_slug(&slugify(&plain), slug_counts);
+                let id = allocate_heading_id(&slugify(&plain), used_heading_ids);
                 let mut inner_html = String::new();
                 html::push_html(&mut inner_html, inner.into_iter());
                 let mut open = String::new();
@@ -1513,13 +1530,13 @@ fn transform_events<'a>(
                 let block_html = crate::highlight::render_code_block(&info, &code);
                 final_events.push(Event::Html(block_html.into()));
             }
-            Event::Start(Tag::BlockQuote(kind)) => {
-                let mut depth = 1;
+            Event::Start(Tag::BlockQuote(kind)) if depth < MAX_CALLOUT_DEPTH => {
+                let mut bq_depth = 1;
                 let mut end = i + 1;
-                while end < raw_events.len() && depth > 0 {
+                while end < raw_events.len() && bq_depth > 0 {
                     match raw_events[end] {
-                        Event::Start(Tag::BlockQuote(_)) => depth += 1,
-                        Event::End(TagEnd::BlockQuote(_)) => depth -= 1,
+                        Event::Start(Tag::BlockQuote(_)) => bq_depth += 1,
+                        Event::End(TagEnd::BlockQuote(_)) => bq_depth -= 1,
                         _ => {}
                     }
                     end += 1;
@@ -1532,13 +1549,16 @@ fn transform_events<'a>(
                     detect_inline_callout(slice)
                 };
                 if let Some((cls, label, body_events)) = detected {
-                    let transformed = transform_events(&body_events, headings, slug_counts);
-                    let mut inner_html = String::new();
-                    html::push_html(&mut inner_html, transformed.into_iter());
-                    let callout = format!(
-                        "<div class=\"callout callout-{cls}\"><p class=\"callout-title\">{label}</p>{inner_html}</div>\n"
-                    );
-                    final_events.push(Event::Html(callout.into()));
+                    let transformed =
+                        transform_events(&body_events, headings, used_heading_ids, depth + 1);
+                    final_events.push(Event::Html(
+                        format!(
+                            "<div class=\"callout callout-{cls}\"><p class=\"callout-title\">{label}</p>"
+                        )
+                        .into(),
+                    ));
+                    final_events.extend(transformed);
+                    final_events.push(Event::Html("</div>\n".into()));
                     i = end;
                 } else {
                     final_events.push(raw_events[i].clone());
@@ -1608,8 +1628,8 @@ fn render_body(
         .collect();
 
     let mut headings = Vec::new();
-    let mut slug_counts = std::collections::HashMap::new();
-    let final_events = transform_events(&raw_events, &mut headings, &mut slug_counts);
+    let mut used_heading_ids = std::collections::HashSet::new();
+    let final_events = transform_events(&raw_events, &mut headings, &mut used_heading_ids, 0);
 
     let mut out = String::new();
     html::push_html(&mut out, final_events.into_iter());
@@ -2423,6 +2443,45 @@ mod tests {
             "unexpected empty paragraph: {}",
             spaced.html
         );
+    }
+
+    #[test]
+    fn callout_keeps_footnote_numbering_reserves_heading_ids_and_bounds_depth() {
+        let doc = Doc {
+            name: "plan".to_string(),
+            path: PathBuf::from("/tmp/plan/index.md"),
+            meta: BTreeMap::new(),
+        };
+
+        // Footnote numbering stays in the document-wide stream.
+        let footnotes =
+            "Intro[^a]\n\n> [!NOTE]\n> Body[^b]\n\n[^a]: Intro note.\n[^b]: Body note.\n";
+        let rendered = render_rich(footnotes, "/p/myapp/docs", &doc);
+        assert!(rendered.html.contains("callout-note"), "{}", rendered.html);
+        assert!(
+            rendered.html.contains("<a href=\"#b\">2</a>"),
+            "callout footnote should be numbered 2, got: {}",
+            rendered.html
+        );
+
+        // Generated heading IDs are reserved so later headings never collide.
+        let headings_md = "# Topic\n\n> [!NOTE]\n> ## Topic\n\n## Topic-2\n";
+        let rendered = render_rich(headings_md, "/p/myapp/docs", &doc);
+        let ids: Vec<&str> = rendered.headings.iter().map(|h| h.id.as_str()).collect();
+        let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), 3, "ids: {ids:?}");
+        assert_eq!(unique.len(), 3, "duplicate heading ids: {ids:?}");
+
+        // Deeply nested callouts stay bounded without overflowing the stack.
+        let mut deep = String::new();
+        for level in 1..=128 {
+            deep.push_str(&"> ".repeat(level));
+            deep.push_str("[!NOTE]\n");
+        }
+        deep.push_str(&"> ".repeat(128));
+        deep.push_str("Leaf text.\n");
+        let rendered = render_rich(&deep, "/p/myapp/docs", &doc);
+        assert!(rendered.html.contains("Leaf text."), "{}", rendered.html);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::{Error, Result};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -41,12 +42,16 @@ pub(crate) struct Staged {
 }
 
 pub(crate) fn stage(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<Staged> {
-    let mode = mode.or_else(|| {
-        std::fs::symlink_metadata(path)
-            .ok()
-            .filter(|m| m.file_type().is_file())
-            .map(|m| m.permissions().mode() & 0o7777)
-    });
+    let copied = match mode {
+        Some(_) => None,
+        None => match std::fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_file() => Some((m.permissions().mode() & 0o777, m.gid())),
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Error::io(path, e)),
+        },
+    };
+    let target_mode = mode.or_else(|| copied.map(|(m, _)| m));
     let leaf = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -54,7 +59,10 @@ pub(crate) fn stage(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<Stag
     let tmp = path.with_file_name(format!(".{leaf}.a3t-{}", unique_tag()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
-    if let Some(m) = mode {
+    if copied.is_some() {
+        // Start owner-only before matching the original group and mode.
+        opts.mode(0o600);
+    } else if let Some(m) = mode {
         opts.mode(m);
     }
     let mut file = opts.open(&tmp).map_err(|e| Error::io(&tmp, e))?;
@@ -63,8 +71,20 @@ pub(crate) fn stage(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<Stag
         path: path.to_path_buf(),
         done: false,
     };
+    if let Some((copied_mode, orig_gid)) = copied
+        && (copied_mode & 0o070) != 0
+    {
+        let staged_gid = file.metadata().map_err(|e| Error::io(path, e))?.gid();
+        if staged_gid != orig_gid {
+            // SAFETY: file holds a valid open descriptor; uid_t::MAX leaves owner unchanged.
+            let rc = unsafe { libc::fchown(file.as_raw_fd(), libc::uid_t::MAX, orig_gid) };
+            if rc != 0 {
+                return Err(Error::io(path, std::io::Error::last_os_error()));
+            }
+        }
+    }
     file.write_all(bytes)
-        .and_then(|()| match mode {
+        .and_then(|()| match target_mode {
             Some(m) => file.set_permissions(std::fs::Permissions::from_mode(m)),
             None => Ok(()),
         })
@@ -179,6 +199,10 @@ mod tests {
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "existing mode must be preserved");
         assert_eq!(std::fs::read(&file).unwrap(), b"after");
+
+        // Non-NotFound metadata errors (e.g. ENOTDIR) must propagate instead of falling back.
+        let not_a_dir_child = file.join("child");
+        assert!(write_atomic(&not_a_dir_child, b"x", None, true).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }
