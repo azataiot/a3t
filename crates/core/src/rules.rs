@@ -71,6 +71,16 @@ fn global_step(home: &Home, agent: Agent, user_home: &Path) -> Result<GlobalStep
         )));
     }
     let link = global_target(agent, user_home);
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    if link.file_name() == source.file_name()
+        && link.parent().and_then(real).is_some()
+        && link.parent().and_then(real) == source.parent().and_then(real)
+    {
+        return Err(Error::new(format!(
+            "{} is the rules file itself, so no link is made",
+            link.display()
+        )));
+    }
     if global_linked(home, agent, user_home) {
         return Ok(GlobalStep::Linked);
     }

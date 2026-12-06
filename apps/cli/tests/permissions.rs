@@ -917,3 +917,31 @@ fn a_store_folder_that_links_into_the_vault_is_refused() {
     );
     assert!(std::fs::symlink_metadata(user_file(&s, ".codex/config.toml")).is_err());
 }
+
+#[test]
+fn a_rules_link_onto_its_own_source_is_refused() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let user = s.a3t_home("alpha").join("user");
+    let source = user.join("AGENTS.md");
+    write(&source, "# Rules\n");
+
+    let out = s
+        .command(
+            env!("CARGO_BIN_EXE_az"),
+            "alpha",
+            &s.root,
+            &["hooks", "install", "codex", "--rules"],
+        )
+        .env("CODEX_HOME", &user)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("is the rules file itself"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "# Rules\n");
+    assert!(std::fs::symlink_metadata(user.join("AGENTS.md.before-a3t")).is_err());
+}
