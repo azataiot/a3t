@@ -57,3 +57,14 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Codex | `codex` | `~/.codex/hooks.json` | session start, stop, guard | `~/.codex/AGENTS.md` | `~/.agents/skills` |
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
+
+Two flags add more to the same run:
+
+```bash
+az hooks install --all --permissions --rules
+```
+
+- **`--permissions`**: lets Claude and Codex use the store and run `az` with no prompt. `az secrets set`, `delete` and `rotate` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store in `writable_roots` of `~/.codex/config.toml` and rules in `~/.codex/rules/default.rules`. Grok and agy get no permission rules yet.
+- **`--rules`**: links the global rules file, as `az rules install` does.
+
+`az doctor` names each agent with missing permission rules.

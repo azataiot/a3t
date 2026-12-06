@@ -60,9 +60,29 @@ impl Agent {
 
 pub fn install(agent: Agent, user_home: &Path) -> Result<String> {
     let file = agent.file(user_home);
+    if rewrite(&file, &|text| agent.updated(text))? {
+        Ok(format!(
+            "{}: installed the a3t hook entries in {}",
+            agent.name(),
+            file.display()
+        ))
+    } else {
+        Ok(format!(
+            "{}: hook entries already present in {}",
+            agent.name(),
+            file.display()
+        ))
+    }
+}
+
+/// Applies `update` to an agent settings file and tells whether it changed.
+pub(crate) fn rewrite(
+    file: &Path,
+    update: &dyn Fn(&str) -> std::result::Result<String, String>,
+) -> Result<bool> {
     // A settings file can be a link into a dotfiles repo. The write goes to
     // the file behind it, so the link stays.
-    let real = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+    let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let before = match std::fs::read_to_string(&real) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -70,28 +90,20 @@ pub fn install(agent: Agent, user_home: &Path) -> Result<String> {
     };
     let refuse =
         |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
-    let after = agent.updated(&before).map_err(refuse)?;
+    let after = update(&before).map_err(refuse)?;
     if after == before {
-        return Ok(format!(
-            "{}: hook entries already present in {}",
-            agent.name(),
-            file.display()
-        ));
+        return Ok(false);
     }
     // A broken settings file stops every session of that agent, so the new
     // text must pass the same parser before it replaces the old file.
-    if agent.updated(&after).as_deref() != Ok(after.as_str()) {
+    if update(&after).as_deref() != Ok(after.as_str()) {
         return Err(refuse("the new file did not read back as written".into()));
     }
     if let Some(parent) = real.parent() {
         std::fs::create_dir_all(parent)?;
     }
     replace(&real, &after)?;
-    Ok(format!(
-        "{}: installed the a3t hook entries in {}",
-        agent.name(),
-        file.display()
-    ))
+    Ok(true)
 }
 
 // The new text goes to a file that this call creates, with the mode of the

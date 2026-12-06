@@ -131,7 +131,7 @@ fn an_update_replaces_the_real_file_and_keeps_the_old_bytes_as_az_previous() {
         stdout(&out),
         format!(
             "updated az {CURRENT} -> 99.0.0 in {} (previous kept as az.previous)\n\
-             next: az hooks install --all, az rules install --all, az skills install --all, then az doctor\n\
+             next: az hooks install --all --permissions --rules, az skills install --all, then az doctor\n\
              restart az serve if it runs from this binary",
             inst.real.display()
         )

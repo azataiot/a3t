@@ -47,6 +47,9 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
         lines.extend(crate::skills::global_status(home, &user_home));
     }
     lines.extend(hook_lines());
+    if let Ok(user_home) = crate::home::user_home() {
+        lines.extend(crate::permissions_install::doctor_lines(home, &user_home));
+    }
     lines.extend(agent_lines());
     if let Ok(path) = crate::ignore::excludes_file() {
         lines.push(format!("global ignore: {}", path.display()));

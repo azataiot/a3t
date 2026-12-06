@@ -123,7 +123,7 @@ pub fn update(tag: Option<&str>, check: bool) -> Result<Vec<String>> {
             "updated az {CURRENT} -> {version} in {} (previous kept as {name}.previous)",
             real.display()
         ),
-        "next: az hooks install --all, az rules install --all, az skills install --all, then az doctor".to_string(),
+        "next: az hooks install --all --permissions --rules, az skills install --all, then az doctor".to_string(),
         "restart az serve if it runs from this binary".to_string(),
     ])
 }

@@ -17,6 +17,7 @@ pub mod ignore;
 pub mod init;
 pub mod memory;
 pub mod pages;
+pub mod permissions_install;
 pub mod project;
 pub mod provenance;
 pub mod review;

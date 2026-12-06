@@ -4,9 +4,9 @@ mod view;
 
 use a3t_core::docs::{Listed, Scope};
 use a3t_core::{
-    Home, Project, config, datasets, doctor, hook, hooks_install, init, memory, pages, rules,
-    setup, sheets, skills, sync, update, user_settings, user_settings::UserSettings,
-    worktree_include,
+    Home, Project, config, datasets, doctor, hook, hooks_install, init, memory, pages,
+    permissions_install, rules, setup, sheets, skills, sync, update, user_settings,
+    user_settings::UserSettings, worktree_include,
 };
 use clap::{Parser, Subcommand};
 use secrets_cmd::{KeyAction, Outcome, SecretsAction};
@@ -259,6 +259,12 @@ enum HooksAction {
         /// Every agent
         #[arg(long)]
         all: bool,
+        /// Also the permission rules for the store and az
+        #[arg(long)]
+        permissions: bool,
+        /// Also the link to the global rules file, as `az rules install`
+        #[arg(long)]
+        rules: bool,
     },
 }
 
@@ -813,13 +819,28 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
             unreachable!("handled above")
         }
         Command::Hooks {
-            action: HooksAction::Install { agent, all },
+            action:
+                HooksAction::Install {
+                    agent,
+                    all,
+                    permissions,
+                    rules: link_rules,
+                },
         } => {
             let user_home = a3t_core::home::user_home()?;
-            chosen_agents(agent, all)?
-                .into_iter()
-                .map(|agent| hooks_install::install(agent, &user_home))
-                .collect::<a3t_core::Result<Vec<_>>>()?
+            let mut lines = Vec::new();
+            for agent in chosen_agents(agent, all)? {
+                // The permission rules go first: a file they refuse stops
+                // this agent before any hook entry is written.
+                if permissions {
+                    lines.push(permissions_install::install(&home, agent, &user_home)?);
+                }
+                lines.push(hooks_install::install(agent, &user_home)?);
+                if link_rules {
+                    lines.push(rules::install_global(&home, agent, &user_home)?);
+                }
+            }
+            lines
         }
         Command::Rules {
             action: RulesAction::Install { agent, all },

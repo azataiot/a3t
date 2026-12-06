@@ -60,7 +60,7 @@ check: lint test private-words
 update:
     git pull --ff-only
     just install
-    az hooks install --all
+    az hooks install --all --permissions
     az sync
     -az rules install --all
     az init
