@@ -69,12 +69,21 @@ pub fn install(agent: Agent, user_home: &Path) -> Result<String> {
     Ok(line)
 }
 
+pub const TRUST_HINT: &str =
+    "run /hooks in Codex and trust the a3t hooks, they do not run until then";
+
 /// Puts the hook entries of one agent into `edits` and says what changes.
 pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String> {
     let file = agent.file(user_home);
     Ok(if edits.apply(&file, &|text| agent.updated(text))? {
+        // Codex skips a new or changed hook until the owner trusts it.
+        let hint = if agent == Agent::Codex {
+            format!(". Next: {TRUST_HINT}")
+        } else {
+            String::new()
+        };
         format!(
-            "{}: installed the a3t hook entries in {}",
+            "{}: installed the a3t hook entries in {}{hint}",
             agent.name(),
             file.display()
         )
@@ -312,6 +321,31 @@ pub fn turned_off(agent: Agent, user_home: &Path) -> Option<(&'static str, PathB
         }
         Agent::Agy | Agent::Grok => None,
     }
+}
+
+/// The a3t hooks that Codex has no trust record for. Codex keeps a hash
+/// per hook in `hooks.state` of its config and skips a hook without one.
+/// The hash itself is not checked: Codex does not publish how it is made.
+pub fn codex_untrusted(user_home: &Path) -> Vec<&'static str> {
+    let hooks = Agent::Codex.file(user_home);
+    let config = crate::home::codex_home(user_home).join("config.toml");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    let state = read(&config)
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|t| t.get("hooks")?.get("state")?.as_table().cloned())
+        .unwrap_or_default();
+    events::places(&read(&hooks), false)
+        .into_iter()
+        .filter(|(_, place)| {
+            let key = format!("{}:{place}", hooks.display());
+            state
+                .get(&key)
+                .and_then(|v| v.get("trusted_hash"))
+                .is_none()
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 // What the installer would leave unchanged is what is installed. A marker

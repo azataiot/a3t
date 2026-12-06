@@ -99,6 +99,43 @@ pub fn installed(text: &str, claude: bool) -> Vec<&'static str> {
         .collect()
 }
 
+// Codex names a hook by its event in snake case, the index of its group and
+// the index of the handler in the group.
+fn snake(event: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in event.chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// Each a3t entry in the file, with the place Codex names it by:
+/// `<event>:<group>:<handler>`.
+pub fn places(text: &str, claude: bool) -> Vec<(&'static str, String)> {
+    let root = parsed(text).unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for (entry, (name, _)) in entries(claude).iter().zip(MARKERS) {
+        let Some(groups) = root
+            .get("hooks")
+            .and_then(|h| h.get(entry.event)?.as_array())
+        else {
+            continue;
+        };
+        for (g, group) in groups.iter().enumerate() {
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            for (h, handler) in handlers.into_iter().flatten().enumerate() {
+                if entry.owns(handler) {
+                    out.push((name, format!("{}:{g}:{h}", snake(entry.event))));
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn updated(text: &str, claude: bool) -> Result<String, String> {
     let mut root = parsed(text)?;
     let before = root.clone();

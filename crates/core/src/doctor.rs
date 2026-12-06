@@ -220,6 +220,15 @@ fn hook_lines() -> Vec<String> {
                     agent.name(),
                     file.display()
                 )
+            } else if agent == crate::hooks_install::Agent::Codex
+                && !found.is_empty()
+                && let untrusted = crate::hooks_install::codex_untrusted(&user_home)
+                && !untrusted.is_empty()
+            {
+                format!(
+                    "codex hooks: not trusted yet: {}. Run /hooks in Codex and trust them, they do not run until then",
+                    untrusted.join(", ")
+                )
             } else if found.is_empty() {
                 format!(
                     "{name} hooks: none, run `az hooks install {name}`",

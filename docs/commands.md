@@ -72,3 +72,5 @@ az hooks install --all --permissions --rules
 - **`--rules`**: links the global rules file, as `az rules install` does.
 
 `az doctor` names each agent with missing permission rules.
+
+Codex skips a new or changed hook until you trust it. After an install, run `/hooks` in Codex and trust the a3t hooks. `az doctor` names each a3t hook that Codex does not trust yet.

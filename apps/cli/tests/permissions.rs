@@ -945,3 +945,39 @@ fn a_rules_link_onto_its_own_source_is_refused() {
     assert_eq!(std::fs::read_to_string(&source).unwrap(), "# Rules\n");
     assert!(std::fs::symlink_metadata(user.join("AGENTS.md.before-a3t")).is_err());
 }
+
+#[test]
+fn doctor_guides_the_owner_to_trust_the_codex_hooks() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let out = s.az("alpha", &s.root, &["hooks", "install", "codex"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("run /hooks in Codex and trust the a3t hooks"),
+        "{}",
+        stdout(&out)
+    );
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains(
+            "codex hooks: not trusted yet: session-start, stop, guard. Run /hooks in Codex and trust them, they do not run until then"
+        ),
+        "{doctor}"
+    );
+
+    let hooks = user_file(&s, ".codex/hooks.json");
+    let mut config = String::new();
+    for event in ["session_start", "stop", "pre_tool_use"] {
+        config.push_str(&format!(
+            "[hooks.state.\"{}:{event}:0:0\"]\ntrusted_hash = \"sha256:00\"\n",
+            hooks.display()
+        ));
+    }
+    write(&user_file(&s, ".codex/config.toml"), &config);
+    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+    assert!(!doctor.contains("not trusted yet"), "{doctor}");
+    assert!(
+        doctor.contains("codex hooks: session-start, stop, guard"),
+        "{doctor}"
+    );
+}
