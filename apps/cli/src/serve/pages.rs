@@ -42,11 +42,7 @@ pub(super) async fn mermaid_asset(headers: HeaderMap) -> Response {
 }
 
 pub(super) async fn javascript_asset(headers: HeaderMap, bytes: &'static [u8]) -> Response {
-    let accepts_gzip = headers
-        .get(axum::http::header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("gzip")));
-    if accepts_gzip {
+    if crate::assets::accepts_gzip(&headers) {
         return (
             [
                 (

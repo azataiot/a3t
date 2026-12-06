@@ -34,7 +34,7 @@
 <form class="dec-composer" data-dec-composer method="post" action="{{ send_url }}" hidden>
 <input type="hidden" name="verdict" value="approve">
 <p class="dec-comp-title" data-dec-title></p>
-<textarea name="note" rows="3" placeholder="Add a short review note…"></textarea>
+<textarea name="note" rows="3" aria-label="Review note" placeholder="Add a short review note…"></textarea>
 <div class="dec-comp-actions">
 <button type="button" class="quiet" data-dec-back>Back</button>
 <button type="submit" data-dec-submit>Submit</button>
@@ -86,8 +86,8 @@
 <button type="button" class="seg-btn on" data-diff-mode="rendered">Rendered</button>
 <button type="button" class="seg-btn" data-diff-mode="raw">Raw</button>
 </div>
-<button type="button" class="hdr-btn" data-diff-step="-1" title="Previous change (N)">↑</button>
-<button type="button" class="hdr-btn" data-diff-step="1" title="Next change (n)">↓</button>
+<button type="button" class="hdr-btn" data-diff-step="-1" aria-label="Previous change" title="Previous change (N)">↑</button>
+<button type="button" class="hdr-btn" data-diff-step="1" aria-label="Next change" title="Next change (n)">↓</button>
 <button type="button" class="hdr-btn" id="a3t_diff-close" title="Close diff (d)">Close</button>
 </div>
 </div>
@@ -231,13 +231,13 @@
 <button type="submit" class="t-act is-no">Delete</button>
 </form>
 {% endif %}
-<button type="button" class="t-act t-link t-more" data-copy-link="#{{ t.id }}" title="Copy link to comment">#</button>
+<button type="button" class="t-act t-link t-more" data-copy-link="#{{ t.id }}" aria-label="Copy link to comment" title="Copy link to comment">#</button>
 <button type="button" class="t-act t-expand" data-thread-expand aria-expanded="true">Close</button>
 </div>
 <form class="inline-reply" method="post" action="{{ reply_url }}" data-reply-form="{{ t.id }}" data-async-form hidden>
 <input type="hidden" name="to" value="{{ t.id }}">
 <input type="hidden" name="status" value="open">
-<textarea name="body" rows="2" required placeholder="Write a reply…"></textarea>
+<textarea name="body" rows="2" required aria-label="Write a reply" placeholder="Write a reply…"></textarea>
 <div class="inline-reply-bar">
 <button type="button" class="quiet" data-cancel-inline>Cancel</button>
 <button type="submit">Reply</button>
@@ -245,7 +245,7 @@
 </form>
 {% if t.can_edit %}
 <form class="inline-reply" method="post" action="{{ doc_url }}/comment/{{ t.id }}/edit" data-edit-form="{{ t.id }}" data-async-form hidden>
-<textarea name="body" rows="2" required>{{ t.body }}</textarea>
+<textarea name="body" rows="2" required aria-label="Edit comment">{{ t.body }}</textarea>
 <div class="inline-reply-bar">
 <button type="button" class="quiet" data-cancel-inline>Cancel</button>
 <button type="submit">Save</button>
@@ -289,7 +289,7 @@
 <input type="hidden" name="body" value="">
 <button type="submit" class="t-act">Reopen</button>
 </form>
-<button type="button" class="t-act t-link" data-copy-link="#{{ t.id }}" title="Copy link to comment">#</button>
+<button type="button" class="t-act t-link" data-copy-link="#{{ t.id }}" aria-label="Copy link to comment" title="Copy link to comment">#</button>
 </div>
 </details>
 {% endif %}
@@ -362,6 +362,6 @@
 {% block scripts %}
 {% if let Some(url) = pierre %}<script type="module" src="{{ url }}"></script>{% endif %}
 {% if has_mermaid %}<script src="{{ mermaid }}"></script>{% endif %}
-<script>{{ inspector_script|safe }}</script>
-<script>{{ doc_script|safe }}</script>
+<script src="{{ inspector_script_href }}"></script>
+<script src="{{ doc_script_href }}"></script>
 {% endblock %}

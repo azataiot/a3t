@@ -586,8 +586,8 @@ struct DocPage {
     has_mermaid: bool,
     mermaid: &'static str,
     pierre: Option<&'static str>,
-    inspector_script: &'static str,
-    doc_script: &'static str,
+    inspector_script_href: &'static str,
+    doc_script_href: &'static str,
     threads: Vec<ThreadView>,
     files: Vec<FileLink>,
     datasets: Vec<DataLink>,
@@ -811,8 +811,8 @@ pub(super) fn doc_page(app: &App, scope: Scope, name: &str, asset: Option<&str>)
         pierre: html
             .contains(" data-pierre-patch><div class=\"code-head\">")
             .then_some(super::pages::PIERRE),
-        inspector_script: include_str!("../../templates/inspector.js"),
-        doc_script: view::DOC_SCRIPT,
+        inspector_script_href: &crate::assets::INSPECTOR_JS.href,
+        doc_script_href: &crate::assets::DOC_JS.href,
         html,
         threads: threads
             .iter()

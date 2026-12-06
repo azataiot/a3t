@@ -71,27 +71,3 @@
 </section>
 {% endif %}
 {% endblock %}
-
-{% block scripts %}
-{% if needs_filters %}
-<script>
-(function () {
-  var list = document.getElementById("needs-list");
-  if (!list) return;
-  document.querySelectorAll("[data-needs-filter]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var mode = btn.dataset.needsFilter;
-      document.querySelectorAll("[data-needs-filter]").forEach(function (b) {
-        var on = b === btn;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-selected", String(on));
-      });
-      list.querySelectorAll("li").forEach(function (li) {
-        li.hidden = mode !== "all" && li.dataset.reason !== mode;
-      });
-    });
-  });
-}());
-</script>
-{% endif %}
-{% endblock %}

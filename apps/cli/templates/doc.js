@@ -547,7 +547,21 @@
   var bar = document.getElementById("a3t_comment-bar");
   var tpl = document.getElementById("a3t_comment-card");
   var bottomQuote = document.getElementById("a3t_quote");
-  var card = null, picked = null, selTimer = 0, reads = 0;
+  var card = null, picked = null, selTimer = 0, reads = 0, inFlightMutations = 0, mutationSeq = 0;
+
+  function makeCommentId() {
+    if (window.crypto && crypto.randomUUID) {
+      return "c-" + crypto.randomUUID().replace(/-/g, "");
+    }
+    if (window.crypto && crypto.getRandomValues) {
+      var bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return "c-" + Array.from(bytes, function (b) {
+        return b.toString(16).padStart(2, "0");
+      }).join("");
+    }
+    return "";
+  }
 
   function draftKey(quote) {
     return "a3t-draft:" + location.pathname + ":" + normWS(quote).slice(0, 60);
@@ -589,6 +603,7 @@
   }
 
   function swapDocSections(page, submitted) {
+    if (cardSizes) cardSizes.disconnect();
     var nextDoc = page.getElementById("a3t_doc");
     var sections = ["#a3t_thread-list", "#a3t_hdr-decision", "#a3t_mobile-bar"];
     if (nextDoc && nextDoc.dataset.blob === doc.dataset.blob) {
@@ -612,21 +627,35 @@
     applyHighlightsAndMargin();
   }
 
-  function refreshPage(fallback) {
+  function refreshPage() {
     var mine = ++reads;
-    fetch(docUrl)
+    return fetch(docUrl)
       .then(function (r) { return r.ok ? r.text() : Promise.reject(); })
-      .then(parseHtml, function () { return fallback || null; })
-      .then(function (page) { if (page && mine === reads) swapDocSections(page); });
+      .then(parseHtml)
+      .then(function (page) {
+        if (page && mine === reads && page.getElementById("a3t_doc")) swapDocSections(page);
+      })
+      .catch(function () {});
+  }
+
+  function applyFetchedPage(page, mine) {
+    if (mine === reads && page && page.getElementById("a3t_doc")) {
+      swapDocSections(page);
+      return Promise.resolve();
+    }
+    if (inFlightMutations > 1) return Promise.resolve();
+    return refreshPage();
   }
 
   function openCommentCard(opts) {
-    if (!tpl || !window.fetch || !window.crypto || !crypto.randomUUID) return;
+    if (!tpl || !window.fetch) return;
+    var commentId = makeCommentId();
+    if (!commentId) return;
     if (bar) bar.hidden = true;
     closeCard();
 
     card = tpl.content.firstElementChild.cloneNode(true);
-    card.querySelector("[name=id]").value = "c-" + crypto.randomUUID().replace(/-/g, "");
+    card.querySelector("[name=id]").value = commentId;
     card.querySelector("[name=quote]").value = opts.text;
     card.querySelector("[name=before]").value = opts.anchor.before || "";
     card.querySelector("[name=after]").value = opts.anchor.after || "";
@@ -667,6 +696,9 @@
       var error = form.querySelector(".card-error");
       button.disabled = true;
       error.hidden = true;
+      var mine = ++reads;
+      inFlightMutations++;
+      mutationSeq++;
       fetch(docUrl, { method: "POST", body: new URLSearchParams(new FormData(form)) })
         .then(function (r) { return r.text().then(function (t) { return { ok: r.ok, page: parseHtml(t) }; }); })
         .then(function (res) {
@@ -675,16 +707,20 @@
             throw new Error(why ? why.textContent : "");
           }
           try { localStorage.removeItem(key); } catch (_) {}
-          refreshPage(res.page);
           if (window.innerWidth >= WIDE_BP) document.dispatchEvent(new Event("a3t-open-comments"));
-          if (card !== form) return;
-          closeCard();
-          getSelection().removeAllRanges();
+          if (card === form) {
+            closeCard();
+            getSelection().removeAllRanges();
+          }
+          return applyFetchedPage(res.page, mine);
         })
         .catch(function (x) {
           error.textContent = x.message || "The comment was not saved. Try again.";
           error.hidden = false;
           button.disabled = false;
+        })
+        .finally(function () {
+          inFlightMutations = Math.max(0, inFlightMutations - 1);
         });
     });
 
@@ -864,6 +900,8 @@
     var button = form.querySelector(".q-save");
     if (savingQuestion) return;
     savingQuestion = true;
+    inFlightMutations++;
+    mutationSeq++;
     var status = form.querySelector(".q-status");
     var editing = form.classList.contains("is-answered");
     doc.querySelectorAll(".q-save").forEach(function (save) { save.disabled = true; });
@@ -895,6 +933,7 @@
       button.disabled = false;
       button.focus();
     } finally {
+      inFlightMutations = Math.max(0, inFlightMutations - 1);
       savingQuestion = false;
       doc.querySelectorAll(".q-save").forEach(function (save) { save.disabled = false; });
     }
@@ -908,15 +947,21 @@
     if (btn) btn.disabled = true;
     var body = new URLSearchParams();
     new FormData(form).forEach(function (val, key) { body.append(key, String(val)); });
+    var mine = ++reads;
+    inFlightMutations++;
+    mutationSeq++;
     fetch(form.action, { method: "POST", body: body })
       .then(function (r) { return r.text().then(function (t) { return { ok: r.ok, page: parseHtml(t) }; }); })
       .then(function (res) {
         if (!res.ok) throw new Error();
-        refreshPage(res.page);
+        return applyFetchedPage(res.page, mine);
       })
       .catch(function () {
         if (btn) btn.disabled = false;
         toast("Action failed. Try again.");
+      })
+      .finally(function () {
+        inFlightMutations = Math.max(0, inFlightMutations - 1);
       });
   });
 
@@ -1133,7 +1178,7 @@
   var docWrap = document.getElementById("a3t_doc-body-wrap");
   var diffToggle = document.getElementById("a3t_diff-toggle");
   var diffClose = document.getElementById("a3t_diff-close");
-  var diffData = null, diffMode = "rendered", diffActive = false, hunkIdx = -1;
+  var diffData = null, diffMode = "rendered", diffActive = false, hunkIdx = -1, diffSeq = 0, diffAbort = null;
 
   function renderDiffView() {
     if (!diffData || !diffView) return;
@@ -1145,6 +1190,8 @@
   }
 
   function closeDiff() {
+    ++diffSeq;
+    if (diffAbort) { diffAbort.abort(); diffAbort = null; }
     var url = new URL(location.href);
     if (url.searchParams.has("revision")) {
       url.searchParams.delete("revision");
@@ -1162,10 +1209,18 @@
 
   function openDiff(blob, roundLabel, revision) {
     if (!blob || !diffBar || !diffView) return;
+    var mine = ++diffSeq;
+    if (diffAbort) diffAbort.abort();
+    diffAbort = "AbortController" in window ? new AbortController() : null;
     document.dispatchEvent(new Event("a3t-show-reader"));
-    fetch(diffUrl + (revision ? "?revision=" : "?from=") + encodeURIComponent(blob) + "&mode=" + encodeURIComponent(diffMode))
+    fetch(
+      diffUrl + (revision ? "?revision=" : "?from=") + encodeURIComponent(blob) + "&mode=" + encodeURIComponent(diffMode),
+      diffAbort ? { signal: diffAbort.signal } : undefined
+    )
       .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
       .then(function (d) {
+        if (mine !== diffSeq) return;
+        diffAbort = null;
         diffData = d;
         diffActive = true;
         document.getElementById("a3t_diff-bar-title").textContent = revision ? "Changes since " + blob.slice(0, 8) : "Changes since Round " + roundLabel;
@@ -1180,7 +1235,11 @@
         renderDiffView();
         diffBar.scrollIntoView({ behavior: "smooth", block: "nearest" });
       })
-      .catch(function () { toast("Could not load round diff"); });
+      .catch(function (err) {
+        if (mine !== diffSeq || (err && err.name === "AbortError")) return;
+        diffAbort = null;
+        toast("Could not load round diff");
+      });
   }
 
   function stepDiffHunk(delta) {
@@ -1218,14 +1277,15 @@
   if (revBanner && window.fetch) {
     revBanner.addEventListener("click", function () { location.reload(); });
     var pollTimer = setInterval(function () {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible" || inFlightMutations > 0) return;
+      var pollMutation = mutationSeq;
       fetch(revUrl)
         .then(function (r) {
           if (r.status === 404) { clearInterval(pollTimer); return null; }
           return r.ok ? r.json() : null;
         })
         .then(function (d) {
-          if (!d) return;
+          if (!d || inFlightMutations > 0 || pollMutation !== mutationSeq) return;
           var knownBlob = doc.dataset.blob || "";
           var knownRounds = parseInt(doc.dataset.rounds || "0", 10);
           var knownOpen = parseInt(doc.dataset.open || "0", 10);
