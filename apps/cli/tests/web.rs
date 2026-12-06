@@ -219,7 +219,10 @@ fn a_doc_renders_headings_tables_and_mermaid() {
     for button in ["fit", "one", "close"] {
         assert!(html.contains(&format!("data-zoom=\"{button}\"")), "{html}");
     }
-    assert!(html.contains("mermaid.run("), "{html}");
+    let doc_js_href = asset_href(&html, "/assets/doc-");
+    let (doc_js_code, doc_js) = get(&server, &doc_js_href);
+    assert_eq!(doc_js_code, 200);
+    assert!(doc_js.contains("mermaid.run("), "{doc_js}");
 }
 
 #[test]
@@ -1165,7 +1168,10 @@ fn sheet_cells_keep_their_line_breaks_on_screen() {
     assert_ok(&s.az("alpha", &repo, &["sheets", "set", "runs", "--tab", "t", &a]));
     let server = serve(&s, "alpha");
     let (_, html) = get(&server, "/p/myapp/sheets/runs");
-    assert!(html.contains("white-space: pre-wrap"), "{html}");
+    let style_href = asset_href(&html, "/assets/style-");
+    let (code, css) = get(&server, &style_href);
+    assert_eq!(code, 200);
+    assert!(css.contains("white-space: pre-wrap"), "{css}");
 }
 
 fn user_doc(home: &Path, name: &str, projects: &str, body: &str) {
@@ -2882,6 +2888,15 @@ fn an_external_link_opens_a_new_tab_and_an_internal_one_does_not() {
     assert_eq!(page.matches("target=\"_blank\"").count(), 1, "{page}");
 }
 
+fn asset_href(html: &str, prefix: &str) -> String {
+    let start = html
+        .find(prefix)
+        .unwrap_or_else(|| panic!("missing asset prefix {prefix} in HTML"));
+    let rest = &html[start..];
+    let end = rest.find('"').expect("closing quote for asset href");
+    rest[..end].to_string()
+}
+
 #[test]
 fn the_logo_names_a3t_and_keeps_its_colour_on_hover() {
     let s = Sandbox::new();
@@ -2890,7 +2905,10 @@ fn the_logo_names_a3t_and_keeps_its_colour_on_hover() {
     let (_, page) = get(&server, "/");
     assert!(page.contains("aria-label=\"a3t home\">a3t</a>"), "{page}");
     assert!(page.contains("%3Ea3t%3C/text%3E"), "{page}");
-    assert!(page.contains(".mark:hover { color: #fff;"), "{page}");
+    let css_href = asset_href(&page, "/assets/style-");
+    let (status, css) = get(&server, &css_href);
+    assert_eq!(status, 200);
+    assert!(css.contains(".mark:hover { color: #fff;"), "{css}");
 }
 
 #[test]
@@ -2900,18 +2918,25 @@ fn every_page_has_the_one_wide_page_width() {
     let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-a", "plan", "draft", "x");
     let server = serve(&s, "alpha");
+    let mut style_href = None;
     for path in ["/", "/p/myapp", "/p/myapp/docs/plan-a"] {
         let (_, page) = get(&server, path);
-        assert!(
-            page.contains(":root {\n  --page: 1120px;"),
-            "{path}: {page}"
-        );
-        assert_eq!(page.matches("--page:").count(), 1, "{path}: {page}");
-        assert!(page.contains("scrollbar-gutter: stable"), "{path}: {page}");
+        let href = asset_href(&page, "/assets/style-");
+        assert!(!page.contains("<style>"), "{path} should not inline CSS");
+        if let Some(prev) = &style_href {
+            assert_eq!(prev, &href, "{path} should share one hashed stylesheet");
+        } else {
+            style_href = Some(href);
+        }
     }
+    let (status, css) = get(&server, style_href.as_deref().unwrap());
+    assert_eq!(status, 200);
+    assert!(css.contains(":root {\n  --page: 1120px;"), "{css}");
+    assert_eq!(css.matches("--page:").count(), 1, "{css}");
+    assert!(css.contains("scrollbar-gutter: stable"), "{css}");
+    assert!(css.contains(".doc-page .prose > :is(p,"), "{css}");
     let (_, page) = get(&server, "/p/myapp/docs/plan-a");
     assert!(page.contains("<body class=\"doc-page\">"), "{page}");
-    assert!(page.contains(".doc-page .prose > :is(p,"), "{page}");
 }
 
 #[test]
@@ -4359,11 +4384,30 @@ fn every_page_shares_one_copy_and_one_toast_helper() {
     let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-x", "plan", "draft", "Ship it.");
     let server = serve(&s, "alpha");
+    let mut base_href = None;
     for page in ["/", "/p/myapp/docs/plan-x"] {
         let (_, html) = get(&server, page);
-        assert_eq!(html.matches("function copyText(").count(), 1, "{page}");
-        assert_eq!(html.matches("function toast(").count(), 1, "{page}");
+        assert!(
+            !html.contains("<script>"),
+            "{page} should have no inline script"
+        );
+        let href = asset_href(&html, "/assets/base-");
+        if let Some(prev) = &base_href {
+            assert_eq!(prev, &href, "{page} should share one base script");
+        } else {
+            base_href = Some(href);
+        }
     }
+    let (status, base_js) = get(&server, base_href.as_deref().unwrap());
+    assert_eq!(status, 200);
+    assert_eq!(base_js.matches("function copyText(").count(), 1);
+    assert_eq!(base_js.matches("function toast(").count(), 1);
+    let (_, doc_html) = get(&server, "/p/myapp/docs/plan-x");
+    let doc_js_href = asset_href(&doc_html, "/assets/doc-");
+    let (status, doc_js) = get(&server, &doc_js_href);
+    assert_eq!(status, 200);
+    assert_eq!(doc_js.matches("function copyText(").count(), 0);
+    assert_eq!(doc_js.matches("function toast(").count(), 0);
 }
 
 #[test]
@@ -4828,20 +4872,24 @@ fn non_page_routes_carry_framing_and_hardening_headers_while_pages_stay_as_confi
         ],
     );
 
+    let (_, doc_html) = get(&server, "/p/myapp/docs/plan");
+    let ui_feedback_href = asset_href(&doc_html, "/assets/ui-feedback-");
+    let expected_csp = "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'";
+
     for path in [
         "/",
         "/search",
         "/p/myapp",
         "/p/myapp/docs/plan",
         "/u/docs/note",
-        "/assets/ui-feedback.js",
+        ui_feedback_href.as_str(),
         "/nope",
     ] {
         let (_, headers, _) = fetch(&server, path);
         assert_eq!(header(&headers, "x-frame-options"), Some("DENY"), "{path}");
         assert_eq!(
             header(&headers, "content-security-policy"),
-            Some("frame-ancestors 'none'"),
+            Some(expected_csp),
             "{path}"
         );
         assert_eq!(
@@ -4906,7 +4954,7 @@ fn non_page_routes_carry_framing_and_hardening_headers_while_pages_stay_as_confi
         resp.headers()
             .get("content-security-policy")
             .and_then(|v| v.to_str().ok()),
-        Some("frame-ancestors 'none'")
+        Some(expected_csp)
     );
 
     // Main-host sandboxed pages keep their sandbox CSP without non-page middleware injection.
@@ -4961,4 +5009,107 @@ fn doc_and_page_files_stream_multi_chunk_and_empty_bodies_with_content_length() 
         assert_eq!(body.len(), expected.len(), "{path}");
         assert_eq!(body, expected, "{path}");
     }
+}
+
+#[test]
+fn pages_use_hashed_immutable_assets_without_inline_scripts_and_expose_aria_labels() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    doc(
+        &home,
+        "myapp",
+        "plan",
+        "plan",
+        "draft",
+        "# Plan\n\nBody text.",
+    );
+    let server = serve(&s, "alpha");
+
+    // Add both an open editable comment and a resolved comment so every control renders.
+    let open_id = "c-20261206T120000000-open";
+    let closed_id = "c-20261206T120000001-done";
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan",
+            &[("id", open_id), ("quote", "Body"), ("body", "Open note")]
+        ),
+        303
+    );
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan",
+            &[("id", closed_id), ("quote", "text"), ("body", "Done note")]
+        ),
+        303
+    );
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan/reply",
+            &[("to", closed_id), ("status", "done"), ("body", "")]
+        ),
+        303
+    );
+
+    let (status, doc_html) = get(&server, "/p/myapp/docs/plan");
+    assert_eq!(status, 200);
+    assert!(
+        !doc_html.contains("<style>"),
+        "doc page must not inline CSS"
+    );
+    assert!(
+        !doc_html.contains("<script>"),
+        "doc page must not inline JS"
+    );
+
+    for label in [
+        "aria-label=\"Review note\"",
+        "aria-label=\"Previous change\"",
+        "aria-label=\"Next change\"",
+        "aria-label=\"Copy link to comment\"",
+        "aria-label=\"Write a reply\"",
+        "aria-label=\"Edit comment\"",
+    ] {
+        assert!(doc_html.contains(label), "missing {label}");
+    }
+
+    let style_href = asset_href(&doc_html, "/assets/style-");
+    let base_href = asset_href(&doc_html, "/assets/base-");
+    let feedback_href = asset_href(&doc_html, "/assets/ui-feedback-");
+    let inspector_href = asset_href(&doc_html, "/assets/inspector-");
+    let doc_js_href = asset_href(&doc_html, "/assets/doc-");
+
+    for (href, kind) in [
+        (&style_href, "text/css; charset=utf-8"),
+        (&base_href, "text/javascript; charset=utf-8"),
+        (&feedback_href, "text/javascript; charset=utf-8"),
+        (&inspector_href, "text/javascript; charset=utf-8"),
+        (&doc_js_href, "text/javascript; charset=utf-8"),
+    ] {
+        let (status, headers, body) = fetch(&server, href);
+        assert_eq!(status, 200, "{href}");
+        assert_eq!(header(&headers, "content-type"), Some(kind), "{href}");
+        assert_eq!(
+            header(&headers, "cache-control"),
+            Some("public, max-age=31536000, immutable"),
+            "{href}"
+        );
+        assert_eq!(header(&headers, "vary"), Some("Accept-Encoding"), "{href}");
+        assert_eq!(
+            header(&headers, "x-content-type-options"),
+            Some("nosniff"),
+            "{href}"
+        );
+        assert!(!body.is_empty(), "{href}");
+    }
+
+    let (_, doc_js) = get(&server, &doc_js_href);
+    assert!(doc_js.contains("crypto.getRandomValues"));
+    assert!(doc_js.contains("cardSizes.disconnect()"));
+    assert!(doc_js.contains("AbortController"));
+    assert!(doc_js.contains("applyFetchedPage"));
+    assert!(doc_js.contains("inFlightMutations"));
 }

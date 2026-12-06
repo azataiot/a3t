@@ -1,10 +1,8 @@
+use crate::assets;
 use a3t_core::brief::plain;
 use a3t_core::comments::{Reply, Round, Thread};
 use a3t_core::docs::Route;
 use a3t_core::secrets::stamp;
-
-pub const STYLE: &str = include_str!("../templates/style.css");
-pub const DOC_SCRIPT: &str = include_str!("../templates/doc.js");
 
 pub struct Crumb {
     pub label: String,
@@ -31,7 +29,9 @@ pub struct Layout {
     pub title: String,
     pub title_prefix: String,
     pub crumbs: Vec<Crumb>,
-    pub style: &'static str,
+    pub style_href: &'static str,
+    pub base_script_href: &'static str,
+    pub ui_feedback_href: &'static str,
     pub agent_prompt: Option<String>,
 }
 
@@ -41,7 +41,9 @@ impl Layout {
             title: title.to_string(),
             title_prefix: String::new(),
             crumbs,
-            style: STYLE,
+            style_href: &assets::STYLE.href,
+            base_script_href: &assets::BASE_JS.href,
+            ui_feedback_href: &assets::UI_FEEDBACK_JS.href,
             agent_prompt: None,
         }
     }

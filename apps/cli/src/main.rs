@@ -1,3 +1,4 @@
+mod assets;
 mod secrets_cmd;
 mod serve;
 mod view;

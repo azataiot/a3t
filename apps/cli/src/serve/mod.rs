@@ -71,9 +71,20 @@ pub(crate) fn serve(
             .route("/assets/react-grab-0.2.0.mjs", get(async |headers: HeaderMap| {
                 pages::javascript_asset(headers, include_bytes!("../../assets/react-grab-0.2.0.mjs.gz")).await
             }))
-            .route("/assets/ui-feedback.js", get(async || {
-                ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                 include_str!("../../templates/ui-feedback.js"))
+            .route(&crate::assets::STYLE.href, get(async |headers: HeaderMap| {
+                crate::assets::STYLE.serve(&headers)
+            }))
+            .route(&crate::assets::BASE_JS.href, get(async |headers: HeaderMap| {
+                crate::assets::BASE_JS.serve(&headers)
+            }))
+            .route(&crate::assets::UI_FEEDBACK_JS.href, get(async |headers: HeaderMap| {
+                crate::assets::UI_FEEDBACK_JS.serve(&headers)
+            }))
+            .route(&crate::assets::INSPECTOR_JS.href, get(async |headers: HeaderMap| {
+                crate::assets::INSPECTOR_JS.serve(&headers)
+            }))
+            .route(&crate::assets::DOC_JS.href, get(async |headers: HeaderMap| {
+                crate::assets::DOC_JS.serve(&headers)
             }))
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))
@@ -266,7 +277,9 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
             .or_insert(HeaderValue::from_static("DENY"));
         headers
             .entry(header::CONTENT_SECURITY_POLICY)
-            .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
+            .or_insert(HeaderValue::from_static(
+                "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'",
+            ));
         headers
             .entry(header::X_CONTENT_TYPE_OPTIONS)
             .or_insert(HeaderValue::from_static("nosniff"));
