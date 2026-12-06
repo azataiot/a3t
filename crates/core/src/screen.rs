@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 static CREDENTIAL_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(concat!(
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        r"|(?i)\bAGE-SECRET-KEY-(PQ-)?1[A-Z0-9]{20,}",
         r"|[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
         r"|\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}",
         r"|\bgh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}",
@@ -205,4 +206,21 @@ fn own_file(root: &Path, path: &Path) -> bool {
         _ => return false,
     };
     crate::docs::is_reserved(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lines;
+    use age::secrecy::ExposeSecret;
+
+    #[test]
+    fn lines_detects_standard_and_pq_age_secret_keys() {
+        let standard = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
+        let pq = age::pq::Identity::generate().to_string();
+        let text = format!(
+            "plain line\n{standard}\nanother line\n{}\n",
+            pq.expose_secret()
+        );
+        assert_eq!(lines(&text), vec![2, 4]);
+    }
 }
