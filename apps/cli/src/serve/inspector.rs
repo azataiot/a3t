@@ -176,16 +176,57 @@ fn connections(app: &App, scope: Scope, name: &str) -> Result<Connections> {
         .values()
         .map(|(_, doc)| doc.path.as_path())
         .collect();
-    let mut cache = app
-        .link_cache
-        .lock()
-        .map_err(|_| Error::new("document link cache is unavailable"))?;
-    cache.retain(|path| paths.contains(path));
-    for (source, (prefix, doc)) in &documents {
-        let Ok(destinations) = cache.links(doc, prefix) else {
-            graph.incomplete = true;
+    let identities: Vec<_> = documents
+        .values()
+        .map(|(_, doc)| docs::MarkdownLinkCache::identity(doc).ok())
+        .collect();
+    let mut cached_links: Vec<Option<docs::CachedLinks>> = vec![None; documents.len()];
+    let mut missing = Vec::new();
+    {
+        let mut cache = app
+            .link_cache
+            .lock()
+            .map_err(|_| Error::new("document link cache is unavailable"))?;
+        cache.retain(|path| paths.contains(path));
+        for (idx, ((_, doc), identity)) in documents.values().zip(&identities).enumerate() {
+            match identity {
+                Some(id) => {
+                    if let Some(entry) = cache.get(&doc.path, *id) {
+                        cached_links[idx] = Some(entry);
+                    } else {
+                        missing.push(idx);
+                    }
+                }
+                None => graph.incomplete = true,
+            }
+        }
+    }
+    let mut parsed_entries = Vec::new();
+    let doc_list: Vec<_> = documents.iter().collect();
+    for idx in missing {
+        let (_, (_, doc)) = doc_list[idx];
+        match docs::MarkdownLinkCache::parse(doc) {
+            Ok(entry) => {
+                parsed_entries.push((doc.path.clone(), entry.clone()));
+                cached_links[idx] = Some(entry);
+            }
+            Err(_) => graph.incomplete = true,
+        }
+    }
+    if !parsed_entries.is_empty() {
+        let mut cache = app
+            .link_cache
+            .lock()
+            .map_err(|_| Error::new("document link cache is unavailable"))?;
+        for (path, entry) in parsed_entries {
+            cache.insert(path, entry);
+        }
+    }
+    for ((source, (prefix, doc)), entry) in doc_list.into_iter().zip(cached_links) {
+        let Some(entry) = entry else {
             continue;
         };
+        let destinations = entry.resolve(doc, prefix);
         let base = origin
             .join(source)
             .map_err(|e| Error::invalid(e.to_string()))?;

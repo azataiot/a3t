@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -172,6 +172,8 @@ fn open(home: &Home) -> Result<Connection> {
     let path = std::fs::canonicalize(&home.root)?.join(INDEX);
     let mut db = Connection::open_with_flags(path, flags).map_err(db_error)?;
     db.busy_timeout(Duration::from_secs(5)).map_err(db_error)?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+        .map_err(db_error)?;
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(db_error)?;
@@ -191,7 +193,13 @@ fn open(home: &Home) -> Result<Connection> {
                      projects, disposition UNINDEXED,
                      tokenize = 'unicode61 remove_diacritics 2'
                  );
-                 CREATE TABLE files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER);
+                 CREATE TABLE files (
+                     path TEXT PRIMARY KEY,
+                     mtime INTEGER,
+                     ctime INTEGER,
+                     size INTEGER,
+                     doc_rowid INTEGER
+                 );
                  PRAGMA user_version = {SCHEMA};"
             ))
             .map_err(db_error)?;
@@ -201,11 +209,33 @@ fn open(home: &Home) -> Result<Connection> {
     Ok(db)
 }
 
+type FileStamp = (i64, i64, i64);
+
 struct Current {
     project: Option<String>,
     name: String,
     path: std::path::PathBuf,
-    stamp: (i64, i64),
+    stamp: FileStamp,
+}
+
+struct IndexedEntry {
+    stamp: FileStamp,
+    doc_rowid: Option<i64>,
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    use std::os::unix::fs::MetadataExt;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0);
+    let ctime = meta
+        .ctime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(meta.ctime_nsec());
+    (mtime, ctime, meta.len() as i64)
 }
 
 fn scan_current(home: &Home) -> Result<HashMap<String, Current>> {
@@ -221,12 +251,6 @@ fn scan_current(home: &Home) -> Result<HashMap<String, Current>> {
             let Ok(meta) = std::fs::metadata(&file.path) else {
                 continue;
             };
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as i64)
-                .unwrap_or(0);
             let key = file
                 .path
                 .strip_prefix(&home.root)
@@ -239,7 +263,7 @@ fn scan_current(home: &Home) -> Result<HashMap<String, Current>> {
                     project: project.clone(),
                     name: file.name,
                     path: file.path,
-                    stamp: (mtime, meta.len() as i64),
+                    stamp: file_stamp(&meta),
                 },
             );
         }
@@ -247,23 +271,29 @@ fn scan_current(home: &Home) -> Result<HashMap<String, Current>> {
     Ok(current)
 }
 
-fn read_indexed(conn: &Connection) -> Result<HashMap<String, (i64, i64)>> {
+fn read_indexed(conn: &Connection) -> Result<HashMap<String, IndexedEntry>> {
     let mut statement = conn
-        .prepare("SELECT path, mtime, size FROM files")
+        .prepare("SELECT path, mtime, ctime, size, doc_rowid FROM files")
         .map_err(db_error)?;
     let rows = statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?)))
+            Ok((
+                row.get::<_, String>(0)?,
+                IndexedEntry {
+                    stamp: (row.get(1)?, row.get(2)?, row.get(3)?),
+                    doc_rowid: row.get(4)?,
+                },
+            ))
         })
         .map_err(db_error)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_error)
 }
 
-fn up_to_date(current: &HashMap<String, Current>, indexed: &HashMap<String, (i64, i64)>) -> bool {
+fn up_to_date(current: &HashMap<String, Current>, indexed: &HashMap<String, IndexedEntry>) -> bool {
     current.len() == indexed.len()
         && current
             .iter()
-            .all(|(path, doc)| indexed.get(path) == Some(&doc.stamp))
+            .all(|(path, doc)| indexed.get(path).is_some_and(|e| e.stamp == doc.stamp))
 }
 
 // A doc is read again only when its size or change time differs from the
@@ -282,62 +312,67 @@ fn refresh(home: &Home, db: &mut Connection) -> Result<()> {
     let current = scan_current(home)?;
     let indexed = read_indexed(&tx)?;
     let mut unchanged = std::collections::HashSet::with_capacity(indexed.len());
-    for (path, stamp) in &indexed {
-        if current.get(path).is_some_and(|c| c.stamp == *stamp) {
+    for (path, entry) in &indexed {
+        if current.get(path).is_some_and(|c| c.stamp == entry.stamp) {
             unchanged.insert(path.as_str());
         } else {
-            forget(&tx, path)?;
+            forget(&tx, path, entry.doc_rowid)?;
         }
     }
     for (path, doc) in &current {
         if unchanged.contains(path.as_str()) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&doc.path) else {
-            continue;
-        };
-        let meta = docs::frontmatter(&text);
-        let parsed = Doc {
-            name: doc.name.clone(),
-            path: doc.path.clone(),
-            meta: meta.clone(),
-        };
-        let title = parsed.title();
-        let mut projects = docs::linked_projects(&parsed);
-        projects.extend(doc.project.clone());
-        let field = |k: &str| {
-            meta.get(k)
-                .map(|v| v.trim().to_string())
-                .unwrap_or_default()
+        let doc_rowid = match std::fs::read_to_string(&doc.path) {
+            Ok(text) => {
+                let meta = docs::frontmatter(&text);
+                let parsed = Doc {
+                    name: doc.name.clone(),
+                    path: doc.path.clone(),
+                    meta: meta.clone(),
+                };
+                let title = parsed.title();
+                let mut projects = docs::linked_projects(&parsed);
+                projects.extend(doc.project.clone());
+                let field = |k: &str| {
+                    meta.get(k)
+                        .map(|v| v.trim().to_string())
+                        .unwrap_or_default()
+                };
+                tx.execute(
+                    "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        path,
+                        doc.project,
+                        doc.name,
+                        title,
+                        field("type"),
+                        field("status"),
+                        docs::body(&text),
+                        projects.join(" "),
+                        field("disposition")
+                    ],
+                )
+                .map_err(db_error)?;
+                Some(tx.last_insert_rowid())
+            }
+            Err(_) => None,
         };
         tx.execute(
-            "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                path,
-                doc.project,
-                doc.name,
-                title,
-                field("type"),
-                field("status"),
-                docs::body(&text),
-                projects.join(" "),
-                field("disposition")
-            ],
-        )
-        .map_err(db_error)?;
-        tx.execute(
-            "INSERT INTO files (path, mtime, size) VALUES (?1, ?2, ?3)",
-            params![path, doc.stamp.0, doc.stamp.1],
+            "INSERT INTO files (path, mtime, ctime, size, doc_rowid) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![path, doc.stamp.0, doc.stamp.1, doc.stamp.2, doc_rowid],
         )
         .map_err(db_error)?;
     }
     tx.commit().map_err(db_error)
 }
 
-fn forget(tx: &rusqlite::Transaction, path: &str) -> Result<()> {
-    tx.execute("DELETE FROM docs WHERE path = ?1", [path])
-        .map_err(db_error)?;
+fn forget(tx: &rusqlite::Transaction, path: &str, doc_rowid: Option<i64>) -> Result<()> {
+    if let Some(rowid) = doc_rowid {
+        tx.execute("DELETE FROM docs WHERE rowid = ?1", [rowid])
+            .map_err(db_error)?;
+    }
     tx.execute("DELETE FROM files WHERE path = ?1", [path])
         .map_err(db_error)?;
     Ok(())
@@ -365,5 +400,72 @@ mod tests {
             shown,
             vec![("the ", false), ("zebra", true), (" crossing", false)]
         );
+    }
+
+    #[test]
+    fn open_enables_wal_and_tracks_unreadable_stamps_and_rowid_deletes() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let good = root.join("projects/alpha/docs/good/index.md");
+        let bad = root.join("projects/alpha/docs/bad/index.md");
+        std::fs::create_dir_all(good.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+        std::fs::write(&good, "# Good\n\nThe zebra runs.\n").unwrap();
+        std::fs::write(&bad, [0xff, 0xfe, 0x00]).unwrap();
+        let home = Home { root: root.clone() };
+
+        let hits = search(&home, "zebra", 10, &Filter::everything()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "good");
+
+        let db = open(&home).unwrap();
+        let journal: String = db
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+
+        let current = scan_current(&home).unwrap();
+        let indexed = read_indexed(&db).unwrap();
+        assert!(
+            up_to_date(&current, &indexed),
+            "unreadable doc stamp must be recorded so subsequent searches skip re-indexing"
+        );
+        let bad_entry = indexed
+            .get("projects/alpha/docs/bad/index.md")
+            .expect("bad doc recorded in files");
+        assert!(bad_entry.doc_rowid.is_none());
+        let good_entry = indexed
+            .get("projects/alpha/docs/good/index.md")
+            .expect("good doc recorded in files");
+        assert!(good_entry.doc_rowid.is_some());
+        drop(db);
+
+        std::fs::write(&bad, "# Fixed\n\nThe giraffe arrives.\n").unwrap();
+        std::fs::write(&good, "# Good\n\nThe lion replaces it.\n").unwrap();
+        assert!(
+            search(&home, "zebra", 10, &Filter::everything())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            search(&home, "lion", 10, &Filter::everything())
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            search(&home, "giraffe", 10, &Filter::everything())
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

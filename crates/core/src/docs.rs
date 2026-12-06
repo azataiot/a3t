@@ -1775,53 +1775,40 @@ fn link<'a>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkIdentity {
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+    len: u64,
+}
+
+impl LinkIdentity {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            len: meta.len(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct MarkdownLinkCache {
     entries: BTreeMap<PathBuf, CachedLinks>,
 }
 
-struct CachedLinks {
-    identity: (u64, i64, i64, u64),
-    destinations: std::collections::BTreeSet<(bool, String)>,
+#[derive(Clone)]
+pub struct CachedLinks {
+    identity: LinkIdentity,
+    destinations: std::sync::Arc<[(bool, String)]>,
 }
 
-impl MarkdownLinkCache {
-    pub fn retain(&mut self, mut present: impl FnMut(&Path) -> bool) {
-        self.entries.retain(|path, _| present(path));
-    }
-
-    pub fn links(&mut self, doc: &Doc, scope: &str) -> Result<Vec<String>> {
-        use pulldown_cmark::{Event, Parser, Tag};
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&doc.path).map_err(|e| Error::io(&doc.path, e))?;
-        let identity = (meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len());
-        if self
-            .entries
-            .get(&doc.path)
-            .is_none_or(|entry| entry.identity != identity)
-        {
-            let text = read(doc)?;
-            let destinations = Parser::new_ext(body(&text), markdown_options())
-                .filter_map(|event| match event {
-                    Event::Start(Tag::Link { dest_url, .. }) => {
-                        Some((false, safe_url(dest_url).into_string()))
-                    }
-                    Event::Start(Tag::Image { dest_url, .. }) => {
-                        Some((true, safe_url(dest_url).into_string()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            self.entries.insert(
-                doc.path.clone(),
-                CachedLinks {
-                    identity,
-                    destinations,
-                },
-            );
-        }
-        Ok(self.entries[&doc.path]
-            .destinations
+impl CachedLinks {
+    pub fn resolve(&self, doc: &Doc, scope: &str) -> Vec<String> {
+        self.destinations
             .iter()
             .map(|(image, target)| {
                 let url = target.as_str().into();
@@ -1832,7 +1819,79 @@ impl MarkdownLinkCache {
                 }
             })
             .map(|url| url.into_string())
-            .collect())
+            .collect()
+    }
+}
+
+impl MarkdownLinkCache {
+    pub fn retain(&mut self, mut present: impl FnMut(&Path) -> bool) {
+        self.entries.retain(|path, _| present(path));
+    }
+
+    pub fn identity(doc: &Doc) -> Result<LinkIdentity> {
+        let meta = std::fs::symlink_metadata(&doc.path).map_err(|e| Error::io(&doc.path, e))?;
+        if meta.file_type().is_symlink() {
+            return Err(Error::new("the doc is a symlink"));
+        }
+        Ok(LinkIdentity::from_meta(&meta))
+    }
+
+    pub fn parse(doc: &Doc) -> Result<CachedLinks> {
+        use pulldown_cmark::{Event, Parser, Tag};
+        use std::io::Read;
+        if std::fs::symlink_metadata(&doc.path)
+            .map_err(|e| Error::io(&doc.path, e))?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(Error::new("the doc is a symlink"));
+        }
+        let mut file = std::fs::File::open(&doc.path).map_err(|e| Error::io(&doc.path, e))?;
+        let meta = file.metadata().map_err(|e| Error::io(&doc.path, e))?;
+        let identity = LinkIdentity::from_meta(&meta);
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .map_err(|e| Error::io(&doc.path, e))?;
+        let destinations: std::collections::BTreeSet<(bool, String)> =
+            Parser::new_ext(body(&text), markdown_options())
+                .filter_map(|event| match event {
+                    Event::Start(Tag::Link { dest_url, .. }) => {
+                        Some((false, safe_url(dest_url).into_string()))
+                    }
+                    Event::Start(Tag::Image { dest_url, .. }) => {
+                        Some((true, safe_url(dest_url).into_string()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        Ok(CachedLinks {
+            identity,
+            destinations: destinations.into_iter().collect(),
+        })
+    }
+
+    pub fn get(&self, path: &Path, identity: LinkIdentity) -> Option<CachedLinks> {
+        self.entries
+            .get(path)
+            .filter(|entry| entry.identity == identity)
+            .cloned()
+    }
+
+    pub fn insert(&mut self, path: PathBuf, entry: CachedLinks) {
+        self.entries.insert(path, entry);
+    }
+
+    pub fn links(&mut self, doc: &Doc, scope: &str) -> Result<Vec<String>> {
+        let identity = Self::identity(doc)?;
+        let entry = match self.get(&doc.path, identity) {
+            Some(entry) => entry,
+            None => {
+                let parsed = Self::parse(doc)?;
+                self.insert(doc.path.clone(), parsed.clone());
+                parsed
+            }
+        };
+        Ok(entry.resolve(doc, scope))
     }
 }
 
@@ -1883,9 +1942,9 @@ pub fn read(doc: &Doc) -> Result<String> {
 }
 
 // No a3t code writes `updated_at`, so the frontmatter cannot say when a doc
-// changed. One `git log` gives the last commit time of every path in the
-// served folders. `--cc` keeps the paths a merge changed against both
-// sides, and `--no-renames` credits the folder a renamed file left.
+// changed. One `git log` gives the max commit time of every doc folder in the
+// served trees. `--cc` keeps the paths a merge changed against both sides, and
+// `--no-renames` credits the folder a renamed file left.
 pub fn commit_times(home: &Home) -> Result<std::collections::HashMap<String, i64>> {
     let mut times = std::collections::HashMap::new();
     if !crate::git::head_exists(&home.root)? {
@@ -1921,11 +1980,35 @@ pub fn commit_times(home: &Home) -> Result<std::collections::HashMap<String, i64
             false => field,
         };
         after_header = false;
-        if !path.is_empty() {
-            times.entry(path.to_string()).or_insert(current);
+        if let Some(folder) = doc_folder_key(path) {
+            times
+                .entry(folder.to_string())
+                .and_modify(|existing: &mut i64| *existing = (*existing).max(current))
+                .or_insert(current);
         }
     }
     Ok(times)
+}
+
+fn doc_folder_key(path: &str) -> Option<&str> {
+    if let Some(rest) = path.strip_prefix("user/docs/") {
+        let name_end = rest.find('/').unwrap_or(rest.len());
+        return (name_end > 0).then(|| &path[.."user/docs/".len() + name_end]);
+    }
+    if let Some(rest) = path.strip_prefix("projects/") {
+        let proj_end = rest.find('/')?;
+        if proj_end == 0 {
+            return None;
+        }
+        let after_docs = rest[proj_end + 1..].strip_prefix("docs/")?;
+        let name_end = after_docs.find('/').unwrap_or(after_docs.len());
+        if name_end == 0 {
+            return None;
+        }
+        let total = "projects/".len() + proj_end + 1 + "docs/".len() + name_end;
+        return Some(&path[..total]);
+    }
+    None
 }
 
 #[derive(Debug, Default)]
@@ -2007,21 +2090,14 @@ pub fn revision_text(home: &Home, doc: &Doc, revision: &str) -> Result<String> {
 // A doc changes when its file, its folder or its comments change. A doc
 // with no commit yet falls back to its file time.
 pub fn changed_at(home: &Home, doc: &Doc, times: &std::collections::HashMap<String, i64>) -> i64 {
-    let rel = |p: &Path| {
-        p.strip_prefix(&home.root)
-            .map(|r| r.to_string_lossy().to_string())
-            .unwrap_or_default()
-    };
-    let own = rel(doc.dir());
-    let under = |key: &str| {
-        !own.is_empty()
-            && (key == own || key.strip_prefix(&own).is_some_and(|r| r.starts_with('/')))
-    };
-    let committed = times
-        .iter()
-        .filter(|(key, _)| under(key))
-        .map(|(_, t)| *t)
-        .max();
+    let own = doc
+        .dir()
+        .strip_prefix(&home.root)
+        .map(|r| r.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let committed = (!own.is_empty())
+        .then(|| times.get(&own).copied())
+        .flatten();
     committed.unwrap_or_else(|| {
         std::fs::metadata(&doc.path)
             .and_then(|m| m.modified())
@@ -2501,5 +2577,143 @@ mod tests {
         let _ = std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644));
         let _ = std::fs::remove_dir_all(&root);
         assert!(res.is_err(), "unreadable index.md must return an error");
+    }
+
+    #[test]
+    fn doc_folder_key_aggregates_doc_trees_and_skips_other_paths() {
+        assert_eq!(
+            doc_folder_key("projects/alpha/docs/plan/index.md"),
+            Some("projects/alpha/docs/plan")
+        );
+        assert_eq!(
+            doc_folder_key("projects/alpha/docs/plan/.comments/c1.json"),
+            Some("projects/alpha/docs/plan")
+        );
+        assert_eq!(
+            doc_folder_key("user/docs/notes/files/diagram.png"),
+            Some("user/docs/notes")
+        );
+        assert_eq!(doc_folder_key("user/docs/notes"), Some("user/docs/notes"));
+        assert_eq!(doc_folder_key("user/docs/"), None);
+        assert_eq!(doc_folder_key("user/AGENTS.md"), None);
+        assert_eq!(doc_folder_key("projects/alpha/pages/demo/index.html"), None);
+        assert_eq!(doc_folder_key("projects//docs/plan/index.md"), None);
+        assert_eq!(doc_folder_key("projects/alpha/docs/"), None);
+    }
+
+    #[test]
+    fn commit_times_aggregates_max_timestamp_per_doc_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-docs-commit-times-{}",
+            crate::fs_util::unique_tag()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str], date: Option<&str>| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("-C")
+                .arg(&root)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE");
+            if let Some(d) = date {
+                cmd.env("GIT_AUTHOR_DATE", d).env("GIT_COMMITTER_DATE", d);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init"], None);
+
+        let plan = root.join("projects/alpha/docs/plan/index.md");
+        let comment = root.join("projects/alpha/docs/plan/comments/c1.json");
+        let notes = root.join("user/docs/notes/index.md");
+        let page = root.join("projects/alpha/pages/demo/index.html");
+        std::fs::create_dir_all(comment.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+
+        std::fs::write(&plan, "# Plan\n").unwrap();
+        std::fs::write(&notes, "# Notes\n").unwrap();
+        std::fs::write(&page, "<h1>Demo</h1>\n").unwrap();
+        run(&["add", "projects", "user"], None);
+        run(&["commit", "-m", "initial"], Some("1700000100 +0000"));
+
+        std::fs::write(&comment, "{}\n").unwrap();
+        run(&["add", "projects"], None);
+        run(&["commit", "-m", "comment"], Some("1700000500 +0000"));
+
+        let home = Home { root: root.clone() };
+        let times = commit_times(&home).unwrap();
+        assert_eq!(times.len(), 2, "only doc folders should be keys: {times:?}");
+        assert_eq!(times.get("projects/alpha/docs/plan"), Some(&1_700_000_500));
+        assert_eq!(times.get("user/docs/notes"), Some(&1_700_000_100));
+
+        let plan_doc = find(&home, Scope::Project("alpha"), "plan").unwrap();
+        let notes_doc = find(&home, Scope::User, "notes").unwrap();
+        assert_eq!(changed_at(&home, &plan_doc, &times), 1_700_000_500);
+        assert_eq!(changed_at(&home, &notes_doc, &times), 1_700_000_100);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn markdown_link_cache_parses_and_reuses_outside_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-docs-link-cache-{}",
+            crate::fs_util::unique_tag()
+        ));
+        let index = root.join("user/docs/source/index.md");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, "See [other](other.md) and ![pic](pic.png).\n").unwrap();
+        let doc = Doc {
+            name: "source".into(),
+            path: index.clone(),
+            meta: BTreeMap::new(),
+        };
+        let mut cache = MarkdownLinkCache::default();
+        let id = MarkdownLinkCache::identity(&doc).unwrap();
+        assert!(cache.get(&doc.path, id).is_none());
+
+        let parsed = MarkdownLinkCache::parse(&doc).unwrap();
+        cache.insert(doc.path.clone(), parsed);
+        let hit = cache.get(&doc.path, id).expect("cache hit");
+        let resolved = hit.resolve(&doc, "/u/docs");
+        assert!(
+            resolved.iter().any(|u| u == "/u/docs/other"),
+            "{resolved:?}"
+        );
+        assert!(
+            resolved.iter().any(|u| u == "/u/docs/source/files/pic.png"),
+            "{resolved:?}"
+        );
+
+        std::fs::write(&index, "Updated link [next](next.md) with longer text.\n").unwrap();
+        let new_id = MarkdownLinkCache::identity(&doc).unwrap();
+        assert_ne!(id, new_id);
+        assert!(cache.get(&doc.path, new_id).is_none());
+
+        let symlink_path = root.join("user/docs/linked/index.md");
+        std::fs::create_dir_all(symlink_path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&index, &symlink_path).unwrap();
+        let linked = Doc {
+            name: "linked".into(),
+            path: symlink_path,
+            meta: BTreeMap::new(),
+        };
+        assert!(MarkdownLinkCache::identity(&linked).is_err());
+        assert!(MarkdownLinkCache::parse(&linked).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

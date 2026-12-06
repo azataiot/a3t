@@ -31,10 +31,12 @@ pub const VAULT_IGNORES: [&str; 12] = [
 ];
 // Under memory/ git tracks markdown only: the agents' SQLite state, scripts
 // and caches stay beside it on the machine that owns them.
-pub const STORE_IGNORES: [&str; 15] = [
+pub const STORE_IGNORES: [&str; 17] = [
     ".a3t-pending-*",
     "/vault/",
     "/index.sqlite",
+    "/index.sqlite-wal",
+    "/index.sqlite-shm",
     "/config.toml",
     "!a3t",
     "!a3t/",

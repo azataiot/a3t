@@ -74,7 +74,6 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
     let scope = project.map_or(Scope::User, Scope::Project);
     let found = docs::find(home, scope, name)?;
     let (project, name) = docs::stored_names(home, &found);
-    let scope = project.as_deref().map_or(Scope::User, Scope::Project);
     let mut brief = Brief {
         lines: Vec::new(),
         warnings: Vec::new(),
@@ -113,7 +112,7 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
             .map(|bad| plain(&format!("cannot read {bad}"))),
     );
     let text = docs::read(&found)?;
-    let questions = docs::render_rich(&text, &scope.web_path(), &found).questions;
+    let questions = docs::document_questions(&text).blocks;
     let unanswered = questions
         .iter()
         .filter(|q| !loaded.questions.iter().any(|a| a.question == q.key))
