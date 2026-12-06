@@ -201,9 +201,9 @@ fn listed(config: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Tells whether the list of writable roots holds `root` itself.
-pub fn holds(config: &str, root: &str) -> bool {
-    listed(config).iter().any(|x| x == root)
+/// The writable roots in `config`, as written.
+pub fn writable(config: &str) -> Vec<String> {
+    listed(config)
 }
 
 pub fn present(

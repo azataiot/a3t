@@ -679,34 +679,31 @@ fn a_new_sandbox_table_keeps_a_missing_last_newline() {
 }
 
 #[test]
-fn doctor_warns_when_codex_may_write_the_whole_store() {
+fn doctor_warns_when_a_writable_root_reaches_the_vault() {
     let s = Sandbox::new();
     s.setup("alpha");
-    assert_ok(&s.az(
-        "alpha",
-        &s.root,
-        &["hooks", "install", "codex", "--permissions"],
-    ));
-    let file = user_file(&s, ".codex/config.toml");
-    let text = std::fs::read_to_string(&file).unwrap();
-    let quoted = format!("\"{}\", ", store_root(&s));
-    write(
-        &file,
-        &text.replacen(
-            "writable_roots = [",
-            &format!("writable_roots = [{quoted}"),
-            1,
-        ),
-    );
-
-    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
-    assert!(
-        doctor.contains(&format!(
-            "codex permissions: writable_roots holds the store {}, so Codex can write the vault. Remove it from",
-            store_root(&s)
-        )),
-        "{doctor}"
-    );
+    let store = s.a3t_home("alpha");
+    let vault = store.join("vault").display().to_string();
+    let parent = store.parent().unwrap().display().to_string();
+    for root in [store_root(&s), vault, parent] {
+        let file = user_file(&s, ".codex/config.toml");
+        write(
+            &file,
+            &format!("[sandbox_workspace_write]\nwritable_roots = [\"{root}\"]\n"),
+        );
+        assert_ok(&s.az(
+            "alpha",
+            &s.root,
+            &["hooks", "install", "codex", "--permissions"],
+        ));
+        let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
+        assert!(
+            doctor.contains(&format!(
+                "codex permissions: writable_roots holds {root}, which reaches the vault. Remove it from"
+            )),
+            "{root}: {doctor}"
+        );
+    }
 }
 
 #[test]

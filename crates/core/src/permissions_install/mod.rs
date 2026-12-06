@@ -59,10 +59,6 @@ impl Places {
         })
     }
 
-    fn store_text(&self) -> std::result::Result<&str, String> {
-        exact(&self.store)
-    }
-
     // A grant of the whole store reaches the vault, so Codex gets each
     // folder that agents write in.
     fn codex_roots(&self) -> std::result::Result<Vec<String>, String> {
@@ -71,6 +67,15 @@ impl Places {
             .map(|f| exact(&self.store.join(f)).map(String::from))
             .collect()
     }
+}
+
+// A writable root reaches the vault when it is the vault, a folder in it,
+// or a folder above it. Links are followed, so two names for one folder
+// count as one.
+fn reaches(root: &Path, vault: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (root, vault) = (real(root), real(vault));
+    vault.starts_with(&root) || root.starts_with(&vault)
 }
 
 // A path that is not UTF-8 shows as lossy text, which can name another
@@ -144,11 +149,12 @@ pub fn doctor_lines(home: &Home, user_home: &Path) -> Vec<String> {
             };
             let name = agent.name();
             if agent == Agent::Codex
-                && let Ok(store) = places.store_text()
-                && codex::holds(&read(&files[0]), store)
+                && let Some(root) = codex::writable(&read(&files[0]))
+                    .into_iter()
+                    .find(|root| reaches(Path::new(root), &places.vault))
             {
                 return Some(format!(
-                    "{name} permissions: writable_roots holds the store {store}, so Codex can write the vault. Remove it from {}",
+                    "{name} permissions: writable_roots holds {root}, which reaches the vault. Remove it from {}",
                     files[0].display()
                 ));
             }
