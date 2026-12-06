@@ -84,11 +84,28 @@ impl Drop for Staged {
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
+    let normalized: PathBuf = dir.components().collect();
+    if std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(Error::new(format!("{} is a symlink", dir.display())));
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        .create(&normalized)
+        .map_err(|e| Error::io(dir, e))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(&normalized)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                Error::new(format!("{} is a symlink", dir.display()))
+            } else {
+                Error::io(dir, e)
+            }
+        })?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| Error::io(dir, e))?;
     Ok(())
 }
 
@@ -101,4 +118,37 @@ pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|()| std::fs::hard_link(&tmp, path));
     let cleanup = std::fs::remove_file(&tmp);
     publish.and(cleanup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ensure_private_dir, unique_tag};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn ensure_private_dir_refuses_symlink_and_preserves_target_mode() {
+        let root = std::env::temp_dir().join(format!("a3t-fs-util-test-{}", unique_tag()));
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let link = root.join("config-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = ensure_private_dir(&link).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "got: {err}");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "symlink target permissions must stay unchanged"
+        );
+
+        let link_with_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+        let err = ensure_private_dir(&link_with_slash).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "got: {err}");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

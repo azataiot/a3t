@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 static CREDENTIAL_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(concat!(
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-        r"|(?i)\bAGE-SECRET-KEY-(PQ-)?1[A-Z0-9]{20,}",
+        r"|(?i:AGE-SECRET-KEY-(PQ-)?1[A-Z0-9]{20,})",
         r"|[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
         r"|\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}",
         r"|\bgh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}",
@@ -218,9 +218,16 @@ mod tests {
         let standard = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
         let pq = age::pq::Identity::generate().to_string();
         let text = format!(
-            "plain line\n{standard}\nanother line\n{}\n",
+            "plain line\n{standard}\nanother line\n{}\nbackup=x{}\n",
+            pq.expose_secret(),
             pq.expose_secret()
         );
-        assert_eq!(lines(&text), vec![2, 4]);
+        assert_eq!(lines(&text), vec![2, 4, 5]);
+    }
+
+    #[test]
+    fn lines_keeps_later_patterns_case_sensitive() {
+        assert!(lines("akia0123456789abcdef").is_empty());
+        assert!(lines("aiza0123456789abcdefghijklmnopqrstuvwxy").is_empty());
     }
 }

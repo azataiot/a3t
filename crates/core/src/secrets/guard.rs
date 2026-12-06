@@ -8,7 +8,7 @@ pub const MESSAGE: &str = "a3t guard: this call names an a3t key or a decrypted 
 fn home_tilde_needle(config: &Path, home: &Path) -> Option<String> {
     let rest = config.strip_prefix(home).ok()?;
     if rest.as_os_str().is_empty() {
-        return None;
+        return Some("~".to_string());
     }
     Some(format!("~/{}", rest.display()))
 }
@@ -51,13 +51,11 @@ const MAX_SYMLINK_HOPS: usize = 40;
 // Resolves a path by following links on the path itself or on its nearest
 // existing ancestor, including dangling symlinks and `..` in the missing tail.
 pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
-    resolve_with_ancestor_depth(path, 0)
+    let mut remaining = MAX_SYMLINK_HOPS;
+    resolve_with_ancestor_budget(path, &mut remaining)
 }
 
-fn resolve_with_ancestor_depth(path: &Path, depth: usize) -> Option<PathBuf> {
-    if depth > MAX_SYMLINK_HOPS {
-        return None;
-    }
+fn resolve_with_ancestor_budget(path: &Path, remaining: &mut usize) -> Option<PathBuf> {
     if let Ok(real) = std::fs::canonicalize(path) {
         return Some(real);
     }
@@ -74,12 +72,16 @@ fn resolve_with_ancestor_depth(path: &Path, depth: usize) -> Option<PathBuf> {
                         if let Ok(resolved) = std::fs::canonicalize(&real) {
                             real = resolved;
                         } else if let Ok(target) = std::fs::read_link(&real) {
+                            if *remaining == 0 {
+                                return None;
+                            }
+                            *remaining -= 1;
                             let next = if target.is_absolute() {
                                 target
                             } else {
                                 real.parent().map_or(target.clone(), |p| p.join(&target))
                             };
-                            real = resolve_with_ancestor_depth(&next, depth + 1)?;
+                            real = resolve_with_ancestor_budget(&next, remaining)?;
                         }
                     }
                     std::path::Component::ParentDir => {
@@ -98,12 +100,18 @@ fn resolve_with_ancestor_depth(path: &Path, depth: usize) -> Option<PathBuf> {
 // True when the path, with every link in it followed, lies in the key folder
 // or in a run folder.
 fn resolves_to_secret(path: &str, cwd: &Path, config: &Path) -> bool {
-    let path = match path.strip_prefix("~/") {
-        Some(rest) => match std::env::var_os("HOME") {
+    let path = if path == "~" {
+        match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home),
+            None => return false,
+        }
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        match std::env::var_os("HOME") {
             Some(home) => PathBuf::from(home).join(rest),
             None => return false,
-        },
-        None => cwd.join(path),
+        }
+    } else {
+        cwd.join(path)
     };
     let Some(real) = resolve_with_ancestor(&path) else {
         return false;
@@ -218,9 +226,46 @@ mod tests {
             Some("~/keys".to_string())
         );
         assert_eq!(
+            home_tilde_needle(Path::new("/Users/sam"), Path::new("/Users/sam")),
+            Some("~".to_string())
+        );
+        assert_eq!(
             home_tilde_needle(Path::new("/Users/sam/keys"), Path::new("/Users/sa")),
             None
         );
+    }
+
+    #[test]
+    fn resolves_to_secret_expands_bare_tilde() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let home_real =
+            std::fs::canonicalize(&home).unwrap_or_else(|_| std::path::PathBuf::from(&home));
+        assert!(resolves_to_secret("~", Path::new("/"), &home_real));
+        assert!(!resolves_to_secret(
+            "~",
+            Path::new("/"),
+            &home_real.join(".config/a3t-unlikely-subdir")
+        ));
+    }
+
+    #[test]
+    fn resolve_with_ancestor_bounds_total_hops_across_symlink_dag() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-guard-dag-{}", crate::fs_util::unique_tag()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let l0 = root.join("l0");
+        std::os::unix::fs::symlink(root.join("missing"), &l0).unwrap();
+        for i in 1..=16 {
+            let prev = format!("l{}", i - 1);
+            let link = root.join(format!("l{i}"));
+            std::os::unix::fs::symlink(format!("{prev}/../{prev}"), &link).unwrap();
+        }
+        assert!(resolve_with_ancestor(&root.join("l16")).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
