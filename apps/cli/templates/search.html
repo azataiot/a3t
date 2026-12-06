@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="head">
+<h1>Search</h1>
+</div>
+<form class="find-field" action="/search" role="search">
+<input type="search" name="q" value="{{ q }}" placeholder="Search docs" aria-label="Search docs" autocomplete="off">
+</form>
+{% if !q.is_empty() %}
+<section aria-label="Results">
+{% if hits.is_empty() %}
+<p class="none">No matches for “{{ q }}”.</p>
+{% else %}
+<ul class="list">
+{%- for h in hits %}
+<li><a class="row" href="{{ h.href }}" data-ui-key="search-result" data-ui-item="{{ h.href }}" data-ui-label="{{ h.title }}">
+<span class="kind {{ h.kind.class }}" title="{{ h.kind.label }}" aria-hidden="true">{{ h.kind.letter }}</span>
+<span class="row-main">
+<span class="row-title">{{ h.title }}</span>
+<span class="row-meta">{% if let Some(b) = h.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}<span>{{ h.kind.label }}</span><span class="dot-sep">{{ h.place }}</span></span>
+{%- if !h.snippet.is_empty() %}
+<span class="snippet">{% for s in h.snippet %}{% if s.matched %}<mark>{{ s.text }}</mark>{% else %}{{ s.text }}{% endif %}{% endfor %}</span>
+{%- endif %}
+</span>
+</a></li>
+{%- endfor %}
+</ul>
+{% endif %}
+</section>
+{% endif %}
+{% endblock %}

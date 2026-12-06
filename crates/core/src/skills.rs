@@ -1,0 +1,256 @@
+use crate::hooks_install::Agent;
+use crate::ignore::{add_repo_exclude, remove_repo_exclude};
+use crate::{Home, Result};
+use std::path::{Path, PathBuf};
+
+const AGENT_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
+
+fn skill_names(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("SKILL.md").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| crate::docs::check_part(n).is_ok())
+        .collect();
+    out.sort();
+    out
+}
+
+pub fn list(home: &Home, project: &str) -> Vec<String> {
+    let mut lines: Vec<String> = skill_names(&home.root.join("skills"))
+        .into_iter()
+        .map(|s| format!("hub: {s}"))
+        .collect();
+    lines.extend(
+        skill_names(&home.project(project).join("skills"))
+            .into_iter()
+            .map(|s| format!("{project}: {s}")),
+    );
+    lines
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Linked,
+    Present,
+    Foreign,
+    Real,
+    Absent,
+    Removed,
+}
+
+impl State {
+    fn text(self) -> &'static str {
+        match self {
+            State::Linked => "linked",
+            State::Present => "already linked",
+            State::Foreign => "a link to elsewhere",
+            State::Real => "a real folder",
+            State::Absent => "absent",
+            State::Removed => "removed, its skill is gone",
+        }
+    }
+}
+
+fn state(path: &Path, target: &Path) -> State {
+    match std::fs::read_link(path) {
+        Ok(t) if t == target => State::Present,
+        Ok(_) => State::Foreign,
+        Err(_) if std::fs::symlink_metadata(path).is_ok() => State::Real,
+        Err(_) => State::Absent,
+    }
+}
+
+// Links each skill of `source` into `dir`. An entry that is not a link to the
+// skill stays as it is. A link into `source` whose skill is gone goes away.
+fn link_into(source: &Path, dir: &Path) -> Result<Vec<(String, State)>> {
+    let mut out = Vec::new();
+    for skill in skill_names(source) {
+        let path = dir.join(&skill);
+        let target = source.join(&skill);
+        let mut found = state(&path, &target);
+        if found == State::Absent {
+            std::fs::create_dir_all(dir)?;
+            // Another session can make the same link first.
+            found = match std::os::unix::fs::symlink(&target, &path) {
+                Ok(()) => State::Linked,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => state(&path, &target),
+                Err(e) => return Err(e.into()),
+            };
+        }
+        out.push((skill, found));
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(t) = std::fs::read_link(&path) else {
+            continue;
+        };
+        if t.starts_with(source) && !t.exists() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+            out.push((
+                entry.file_name().to_string_lossy().to_string(),
+                State::Removed,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn report_line(base: &str, skill: &str, state: State) -> Option<String> {
+    match state {
+        State::Present | State::Absent => None,
+        State::Foreign | State::Real => {
+            Some(format!("{base}/{skill}: {}, left as it is", state.text()))
+        }
+        State::Linked | State::Removed => Some(format!("{base}/{skill}: {}", state.text())),
+    }
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+// Links each project skill into the repo for every agent, keeps the links out
+// of git through info/exclude, and removes only links that point into this
+// project's skills folder after their skill is gone.
+pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
+    let source = home.project(project).join("skills");
+    let mut report = Vec::new();
+    for base in AGENT_DIRS {
+        let dir = repo.join(base);
+        let parent = Path::new(base).parent().map(|p| repo.join(p));
+        if [Some(dir.clone()), parent]
+            .into_iter()
+            .flatten()
+            .any(|p| is_link(&p))
+        {
+            report.push(format!("{base}: a symlink, so no skill is linked there"));
+            continue;
+        }
+        for (skill, state) in link_into(&source, &dir)? {
+            let entry = format!("{base}/{skill}");
+            match state {
+                State::Linked | State::Present => add_repo_exclude(repo, &entry)?,
+                State::Removed => remove_repo_exclude(repo, &entry)?,
+                _ => {}
+            }
+            report.extend(report_line(base, &skill, state));
+        }
+    }
+    if report.is_empty() {
+        report.push("skills: nothing to change".to_string());
+    }
+    Ok(report)
+}
+
+// Claude reads only its own folder. Codex, agy and Grok all read
+// ~/.agents/skills, so one link there reaches the three of them.
+pub fn global_dir(agent: Agent, user_home: &Path) -> PathBuf {
+    user_home.join(match agent {
+        Agent::Claude => ".claude/skills",
+        Agent::Codex | Agent::Agy | Agent::Grok => ".agents/skills",
+    })
+}
+
+fn installed(agent: Agent, user_home: &Path) -> bool {
+    crate::rules::global_target(agent, user_home)
+        .parent()
+        .is_some_and(Path::is_dir)
+}
+
+fn hub(home: &Home) -> PathBuf {
+    home.root.join("skills")
+}
+
+// Links each hub skill into the global skills folder of each chosen agent
+// that is installed. A folder that two agents share is linked once. A folder
+// that fails does not stop the others, and the error names each one.
+pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result<Vec<String>> {
+    let source = hub(home);
+    let mut report = Vec::new();
+    let mut failed = Vec::new();
+    let mut done: Vec<PathBuf> = Vec::new();
+    for &agent in agents {
+        let name = agent.name();
+        if !installed(agent, user_home) {
+            report.push(format!(
+                "{name} skills: skipped, the agent is not installed"
+            ));
+            continue;
+        }
+        let dir = global_dir(agent, user_home);
+        if done.contains(&dir) {
+            continue;
+        }
+        done.push(dir.clone());
+        let base = dir.display().to_string();
+        if is_link(&dir) {
+            report.push(format!("{base}: a symlink, so no skill is linked there"));
+            continue;
+        }
+        match link_into(&source, &dir) {
+            Ok(states) => {
+                for (skill, state) in states {
+                    report.extend(report_line(&base, &skill, state));
+                }
+            }
+            Err(e) => failed.push(format!("{base}: {e}")),
+        }
+    }
+    if !failed.is_empty() {
+        report.extend(failed);
+        return Err(crate::Error::new(report.join("\n")));
+    }
+    if report.is_empty() {
+        report.push("skills: nothing to change".to_string());
+    }
+    Ok(report)
+}
+
+// One line per agent. A store with no hub skill gives no line.
+pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
+    let source = hub(home);
+    let skills = skill_names(&source);
+    if skills.is_empty() {
+        return Vec::new();
+    }
+    crate::hooks_install::AGENTS
+        .into_iter()
+        .map(|agent| {
+            let name = agent.name();
+            if !installed(agent, user_home) {
+                return format!("{name} skills: not installed");
+            }
+            let dir = global_dir(agent, user_home);
+            if is_link(&dir) {
+                return format!("{name} skills: the folder is a symlink, so no skill is linked");
+            }
+            let mut linked = 0;
+            let mut missing = Vec::new();
+            let mut absent = false;
+            for skill in &skills {
+                match state(&dir.join(skill), &source.join(skill)) {
+                    State::Present => linked += 1,
+                    other => {
+                        absent |= other == State::Absent;
+                        missing.push(format!("{skill} not linked ({})", other.text()));
+                    }
+                }
+            }
+            let mut line = format!("{name} skills: {linked} linked");
+            for m in missing {
+                line.push_str(&format!(", {m}"));
+            }
+            if absent {
+                line.push_str(". Run `az skills install --all`");
+            }
+            line
+        })
+        .collect()
+}

@@ -1,0 +1,61 @@
+# Configuration and file layout
+
+## Configuration
+
+### `az.toml`, in each repo
+
+```toml
+[project]
+name = "myapp"        # the project folder in the store: letters, digits, '.', '_' and '-'
+store = "a3t"         # the session hooks work only with this value
+
+[secrets]
+global = ["OPENAI_API_KEY"]   # the global secrets that this project uses
+
+[workflow]
+test = "just test"
+lint = "just lint"
+```
+
+`az` finds `az.toml` in the current folder or in a parent folder. a3t reads the `[workflow]` table and prints one value with `az config get <key>`. Skills and scripts use these values. a3t itself does not act on them.
+
+| Key | Default |
+|---|---|
+| `branch` | `direct` |
+| `base` | `main` |
+| `merge` | `squash` |
+| `release` | `none` |
+| `worktree` | `false` |
+| `review` | empty. A list prints with commas |
+| `test`, `lint`, `check` | empty |
+| `excalidraw` | the project name |
+
+### Settings files
+
+| File | What it holds | Written by |
+|---|---|---|
+| `~/.a3t/config.toml` | the machine name, the two remotes, the own web address of this machine | `az setup` |
+| `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name | `az setup --owner`, `--hub-*` |
+| `~/.a3t/user/settings.toml` | the web address for every machine. It syncs with the store | `az setup --web-url` |
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `A3T_HOME` | the folder of the store clone, in place of `~/.a3t` |
+| `A3T_CONFIG_DIR` | the folder of the key and of your settings, in place of `~/.config/a3t` |
+| `A3T_MACHINE` | the machine name that `az setup` records, in place of the short host name |
+| `A3T_AGENT` | the agent name on replies and hand-off records |
+| `A3T_RELEASE_REPO` | the `owner/name` repository that `az update` reads |
+
+## Where things live
+
+| What | Where | Why there |
+|---|---|---|
+| The `az` binary | `~/.local/bin/az`, and `~/.local/bin/a3t` after `just install` | on your `PATH`, so the hooks find it |
+| Docs, sheets, pages, memory, skills, rules | `~/.a3t`, synced with the store remote | one copy for all repos, the same on each machine after `az sync` |
+| Files for one machine only | `./a3t/local` in each repo, never synced. A lost disk loses them | scratch data stays out of git and off the other machines |
+| Secrets | `~/.a3t/vault`, a separate repository, never on the web host | the web host and the store remote hold no secret value |
+| This machine’s key | `~/.config/a3t/identity` | it never enters a repository |
+| Your settings | `config.toml`, in the same folder as the key | they are per machine |
+| Project settings | `az.toml` in each repo | the repo names its own project |

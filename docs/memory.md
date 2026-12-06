@@ -1,0 +1,24 @@
+# Memory
+
+```bash
+az memory link claude      # move the agent's memory folder into the store and link it back
+az memory link grok        # the same for Grok
+az memory link codex       # copy Codex's notes into the store on every sync
+az memory list             # memory folders in the store
+az memory show codex       # print an agent's notes for another agent to read
+az memory restore codex --machine east   # copy the notes of a machine into an empty Codex folder
+```
+
+Agent memory lives in the store, not in the folder of each agent:
+
+| Agent | Folder of the agent | Place in the store | How |
+|---|---|---|---|
+| Claude | `~/.claude/projects/<checkout>/memory` | `projects/<name>/memory/claude` | a link |
+| Grok | `~/.grok/memory-v2` | `memory/grok/<machine>` | a link |
+| Codex | `~/.codex/memories` | `memory/codex/<machine>` | a copy on each `az sync` |
+
+The benefit for Claude: its own folder belongs to one checkout path on one machine. The store folder belongs to the project. Thus each checkout that you link, on each machine, reads and writes the same memory after `az sync`.
+
+The benefit for Codex and Grok: the notes of each machine are in the store. Another machine or another agent reads them with `az memory show <agent> --machine <name>`. A new machine gets the Codex notes of an old one with `az memory restore`.
+
+`az memory link` keeps the old folder beside the link as a backup. With `--adopt-link`, it also takes over a folder that links to another place. Only markdown under `memory/` enters git. Each agent’s own state stays on its machine. Sync stops when linked memory holds credential-shaped text, and names the file and the line. It skips a Codex copy with such text and says so.

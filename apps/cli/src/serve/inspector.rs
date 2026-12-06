@@ -1,0 +1,241 @@
+use super::docs::{doc_page, href_path};
+use super::{App, Shared, blocking};
+use a3t_core::docs::{Doc, Scope};
+use a3t_core::{Error, Result, docs, sheets};
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use percent_encoding::percent_decode_str;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::io::Read;
+use url::Url;
+
+pub(super) async fn project_preview(
+    State(app): Shared,
+    Path((project, name, asset)): Path<(String, String, String)>,
+) -> Response {
+    blocking(move || doc_page(&app, Scope::Project(&project), &name, Some(&asset))).await
+}
+
+pub(super) async fn user_preview(
+    State(app): Shared,
+    Path((name, asset)): Path<(String, String)>,
+) -> Response {
+    blocking(move || doc_page(&app, Scope::User, &name, Some(&asset))).await
+}
+
+pub(super) struct FilePreview {
+    pub path: String,
+    pub download: String,
+    pub format: String,
+    pub bytes: u64,
+    pub image: bool,
+    pub binary: bool,
+    pub partial: bool,
+    pub table: bool,
+    pub rows: Vec<Vec<String>>,
+    pub lines: Vec<String>,
+}
+
+impl FilePreview {
+    pub fn read(doc: &Doc, rel: &str, scope: &Scope) -> Result<Self> {
+        const LIMIT: u64 = 64 * 1024;
+        let path = docs::asset(doc, rel)?;
+        let file = std::fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
+        let bytes = file.metadata().map_err(|e| Error::io(&path, e))?.len();
+        let format = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_ascii_lowercase();
+        let mut preview = Self {
+            path: rel.to_owned(),
+            download: format!("{}/{}/files/{}", scope.web_path(), doc.name, href_path(rel)),
+            bytes,
+            image: docs::is_image(rel),
+            binary: false,
+            partial: false,
+            table: matches!(format.as_str(), "csv" | "tsv"),
+            format,
+            rows: Vec::new(),
+            lines: Vec::new(),
+        };
+        if preview.image {
+            return Ok(preview);
+        }
+        let mut buf = Vec::new();
+        file.take(LIMIT + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::io(&path, e))?;
+        preview.partial = buf.len() as u64 > LIMIT;
+        buf.truncate(LIMIT as usize);
+        let text = match std::str::from_utf8(&buf) {
+            Ok(text) => Some(text),
+            Err(e) if preview.partial && e.error_len().is_none() => {
+                std::str::from_utf8(&buf[..e.valid_up_to()]).ok()
+            }
+            _ => None,
+        };
+        let Some(text) = text.filter(|s| {
+            !s.contains('\0')
+                && !matches!(
+                    preview.format.as_str(),
+                    "xlsx" | "xls" | "zip" | "pdf" | "docx" | "pptx"
+                )
+        }) else {
+            preview.binary = true;
+            preview.partial = false;
+            return Ok(preview);
+        };
+        if preview.table {
+            let mut rows = sheets::parse_delimited(
+                text,
+                if preview.format == "csv" { ',' } else { '\t' },
+                !preview.partial,
+            );
+            preview.partial |= rows.len() > 50;
+            rows.truncate(50);
+            for row in &mut rows {
+                preview.partial |= row.len() > 16;
+                row.truncate(16);
+            }
+            preview.rows = rows;
+        } else {
+            preview.lines = text.lines().take(500).map(String::from).collect();
+            preview.partial |= text.lines().nth(500).is_some();
+        }
+        Ok(preview)
+    }
+}
+
+#[derive(Serialize)]
+struct Edge {
+    href: String,
+    label: String,
+}
+
+#[derive(Default, Serialize)]
+struct Connections {
+    incoming: Vec<Edge>,
+    outgoing: Vec<Edge>,
+    external: Vec<Edge>,
+    incomplete: bool,
+}
+
+pub(super) async fn project_connections(
+    State(app): Shared,
+    Path((project, name)): Path<(String, String)>,
+) -> Response {
+    blocking(move || graph(&app, Scope::Project(&project), &name)).await
+}
+pub(super) async fn user_connections(State(app): Shared, Path(name): Path<String>) -> Response {
+    blocking(move || graph(&app, Scope::User, &name)).await
+}
+fn graph(app: &App, scope: Scope, name: &str) -> Response {
+    match connections(app, scope, name) {
+        Ok(graph) => Json(graph).into_response(),
+        Err(e) => app.fail_error(&e),
+    }
+}
+
+fn attachment_path(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("/u/docs/").or_else(|| {
+        let (_, rest) = path.strip_prefix("/p/")?.split_once('/')?;
+        rest.strip_prefix("docs/")
+    })?;
+    let (_, resource) = rest.split_once('/')?;
+    let rel = resource
+        .strip_prefix("files/")
+        .or_else(|| resource.strip_prefix("preview/"))?;
+    Some((path.strip_suffix(resource)?.strip_suffix('/')?, rel))
+}
+
+fn connections(app: &App, scope: Scope, name: &str) -> Result<Connections> {
+    let current = docs::find(&app.home, scope, name)?;
+    let here = format!("{}/{}", scope.web_path(), href_path(&current.name));
+    let origin = Url::parse(app.home.web_url()?.as_deref().unwrap_or("http://localhost"))
+        .map_err(|e| Error::invalid(e.to_string()))?;
+    let projects = docs::projects(&app.home)?;
+    let mut graph = Connections::default();
+    let mut documents = BTreeMap::new();
+    for scope in std::iter::once(Scope::User).chain(projects.iter().map(|p| Scope::Project(p))) {
+        let listed = docs::docs(&app.home, scope)?;
+        graph.incomplete |= !listed.unreadable.is_empty();
+        let prefix = scope.web_path();
+        for doc in listed.items {
+            documents.insert(
+                format!("{prefix}/{}", href_path(&doc.name)),
+                (prefix.clone(), doc),
+            );
+        }
+    }
+    let mut outgoing = BTreeMap::new();
+    let mut external = BTreeMap::new();
+    let paths: std::collections::HashSet<_> = documents
+        .values()
+        .map(|(_, doc)| doc.path.as_path())
+        .collect();
+    let mut cache = app
+        .link_cache
+        .lock()
+        .map_err(|_| Error::new("document link cache is unavailable"))?;
+    cache.retain(|path| paths.contains(path));
+    for (source, (prefix, doc)) in &documents {
+        let Ok(destinations) = cache.links(doc, prefix) else {
+            graph.incomplete = true;
+            continue;
+        };
+        let base = origin
+            .join(source)
+            .map_err(|e| Error::invalid(e.to_string()))?;
+        for dest in destinations {
+            let Ok(url) = base.join(&dest) else { continue };
+            if url.origin() != origin.origin() {
+                if source == &here && matches!(url.scheme(), "https" | "http" | "mailto") {
+                    external.insert(url.to_string(), url.as_str().to_owned());
+                }
+                continue;
+            }
+            let path = url.path().trim_end_matches('/');
+            if path == source {
+                continue;
+            }
+            if path == here && source != &here {
+                graph.incoming.push(Edge {
+                    href: source.clone(),
+                    label: doc.title(),
+                });
+                break;
+            }
+            if source != &here {
+                continue;
+            }
+            if let Some((_, target)) = documents.get(path) {
+                outgoing.insert(path.to_owned(), target.title());
+            } else if let Some((owner, encoded)) = attachment_path(path) {
+                if let Some((_, target)) = documents.get(owner)
+                    && let Ok(rel) = percent_decode_str(encoded).decode_utf8()
+                    && docs::asset(target, &rel).is_ok()
+                {
+                    outgoing.insert(
+                        format!("{owner}/preview/{}", href_path(&rel)),
+                        rel.into_owned(),
+                    );
+                }
+            } else if let Ok(docs::Route::Sheet { project, name }) = docs::Route::parse(path)
+                && sheets::find(&app.home, &project, &name).is_ok()
+            {
+                outgoing.insert(path.to_owned(), name);
+            }
+        }
+    }
+    let edges = |map: BTreeMap<String, String>| {
+        map.into_iter()
+            .map(|(href, label)| Edge { href, label })
+            .collect()
+    };
+    graph.outgoing = edges(outgoing);
+    graph.external = edges(external);
+    Ok(graph)
+}

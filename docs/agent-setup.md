@@ -1,0 +1,198 @@
+# Set up a3t with an agent
+
+Install a3t and set it up on this machine. Do the steps in order. The pages in [docs](https://github.com/azataiot/a3t/tree/main/docs) explain each command in full.
+
+## Rules
+
+- Get each value in the table below from the user, or propose one and use it after the user agrees. Never use a URL, a name or a key that the user did not give or accept.
+- Never print a secret value. Never read the key files of this machine or the files in the vault. The a3t guard hook refuses such a read after step 6.
+- Run each command, then read its output. If a command fails, stop and show the user the error and the command.
+- Create a git repository only with the user's yes.
+- At the end, give the user the report from step 9.
+
+## 0. Collect the values
+
+| Value | Example | Needed |
+|---|---|---|
+| Store remote: an empty private git repository, or the store of an earlier machine | `git@example.com:you/store.git` | always |
+| Vault remote: a second empty private git repository, or the vault of an earlier machine | `git@example.com:you/vault.git` | always, except on a web host |
+| First machine, or a machine that joins | first | always |
+| Your name for comments in the web view | `sam` | optional |
+| Repos to connect, each with a project name | `~/code/myapp` as `myapp` | optional |
+
+If the user has no store and no vault yet, offer to create both on GitHub. With the user's yes, and with `gh auth status` logged in, run:
+
+```bash
+gh repo create a3t-store --private
+gh repo create a3t-vault --private
+gh repo view a3t-store --json sshUrl --jq .sshUrl
+gh repo view a3t-vault --json sshUrl --jq .sshUrl
+```
+
+Both repositories must be private. Use the two SSH URLs as the store remote and the vault remote, if `ssh -T git@github.com` greets the user. If it does not, use `--json url --jq .url` in place of `--json sshUrl --jq .sshUrl` to get HTTPS URLs. If the user picks other names or another git host, use those.
+
+For the other values, you can propose a default and ask the user to accept it:
+
+- The name for comments: the output of `git config user.name`.
+- The project name of a repo: the name of its folder.
+
+## 1. Find the platform
+
+```bash
+uname -s -m
+```
+
+| Output | Install from |
+|---|---|
+| `Darwin arm64` | the release archive `az-aarch64-apple-darwin.tar.gz` |
+| `Linux x86_64` | the release archive `az-x86_64-unknown-linux-gnu.tar.gz` |
+| anything else | source |
+
+## 2. Check the requirements
+
+```bash
+for c in git ssh-keygen gh uvx; do command -v "$c" >/dev/null && echo "ok $c" || echo "missing $c"; done
+```
+
+- `git` and `ssh-keygen` are required. If one is missing, stop and tell the user.
+- `gh` is required for the release download and for `az update`. If it is missing, install from source.
+- `uvx` is needed only for `az data`. Tell the user if it is missing, and continue.
+
+## 3. Install `az`
+
+Another tool can also be named `az`, such as the Azure CLI. Look at the version line:
+
+```bash
+az --version
+```
+
+- If it prints one line of the form `az 1.2.3`, a3t is installed. Skip to step 4.
+- If it prints something else, another `az` is on `PATH`. Tell the user. Install a3t, and make sure that `~/.local/bin` comes first on `PATH`.
+
+Run the block for your platform as one command. It downloads the release, examines the checksum and installs the binary.
+
+macOS, Apple silicon:
+
+```bash
+d=$(mktemp -d) && cd "$d" && gh release download --repo azataiot/a3t --pattern 'az-aarch64-apple-darwin.tar.gz' --pattern 'az_*_checksums.txt' && shasum -a 256 --ignore-missing -c az_*_checksums.txt && tar -xzf az-aarch64-apple-darwin.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+```
+
+Linux, x86_64:
+
+```bash
+d=$(mktemp -d) && cd "$d" && gh release download --repo azataiot/a3t --pattern 'az-x86_64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt' && sha256sum --ignore-missing -c az_*_checksums.txt && tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+```
+
+If the checksum line does not say `OK`, stop and tell the user. If `gh` finds no release, install from source.
+
+From source. It needs Rust and `just`:
+
+```bash
+git clone https://github.com/azataiot/a3t.git ~/a3t-src && cd ~/a3t-src && just install
+```
+
+Then examine the result. The agent hooks call `az` by name, so this `az` must be the first on `PATH`:
+
+```bash
+command -v az && az --version
+```
+
+The path must be `~/.local/bin/az`, and the version line must read `az 1.2.3` with the real numbers. If not, tell the user to put `~/.local/bin` first on `PATH` in their shell profile. Do not edit the profile without their yes.
+
+## 4. Set up the machine
+
+```bash
+az setup --store-remote <store-url> --vault-remote <vault-url>
+```
+
+On a web host that must not hold secrets, use `--no-vault` in place of `--vault-remote`, and skip step 5.
+
+If the user gave a name for comments:
+
+```bash
+az setup --owner <name>
+```
+
+## 5. Create the keys of this machine
+
+```bash
+az key init
+az sync
+```
+
+`az key init` prints the fingerprint of the signing key of this machine. Show it to the user, with the machine name:
+
+```bash
+grep '^machine' ~/.a3t/config.toml
+```
+
+On the first machine, continue with step 6.
+
+On a machine that joins, the secrets do not open yet. Give the user these steps for a machine that already has the secrets:
+
+```bash
+az key approve <machine> --fingerprint <fingerprint>
+az sync
+az secrets rotate
+az sync
+```
+
+Fill in the machine name and the fingerprint of this machine. `az key approve` refuses a key whose fingerprint differs. After the user confirms that they ran the steps, run `az sync` here.
+
+## 6. Connect the agents
+
+Find the agents on this machine:
+
+```bash
+for a in claude codex agy grok; do command -v "$a" >/dev/null && echo "found $a"; done
+```
+
+Before you continue, tell the user this: for each agent, `az rules install` moves an existing global rules file, such as `~/.claude/CLAUDE.md`, to a name that ends in `.before-a3t`, and links the store file in its place. Continue only with the user's yes.
+
+Run these three commands for each agent that you found, with its name in place of `<agent>`:
+
+```bash
+az hooks install <agent>
+az rules install <agent>
+az skills install <agent>
+```
+
+A new store has no rules yet. Then `az rules install` says that the store holds no `user/AGENTS.md`. That is expected: continue. After the user writes `~/.a3t/user/AGENTS.md`, run the command again.
+
+## 7. Connect each repo
+
+Do this for each repo that the user named. If `az.toml` already exists and names the project, skip the first command.
+
+```bash
+cd <repo>
+printf '[project]\nname = "<project>"\nstore = "a3t"\n' > az.toml
+az init
+```
+
+Tell the user to commit `az.toml`. Do not commit it yourself unless the user tells you to.
+
+## 8. Examine the result
+
+```bash
+az doctor
+```
+
+Read each line. These lines are expected and need no fix:
+
+- `<agent> memory: not linked, run az memory link <agent>`. `az memory link` moves the memory of that agent into the store, where every machine syncs it. Offer it to the user, and run it only with their yes.
+- `<agent> rules: not linked`, while the store has no `user/AGENTS.md`.
+- `vault: missing at …`, on a web host that you set up with `--no-vault`.
+- A line for an agent that is not on this machine.
+
+For any other problem, run the command that the line names, or tell the user.
+
+## 9. Report
+
+Give the user:
+
+- The output of `az --version`.
+- The install method: release archive or source.
+- The output of `az doctor`.
+- The fingerprint from `az key init`, and whether the secrets open on this machine.
+- Each agent that you connected, and each repo, with its project name.
+- Each step that you skipped or that failed, with the reason.

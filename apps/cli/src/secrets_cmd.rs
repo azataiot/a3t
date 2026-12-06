@@ -1,0 +1,275 @@
+use a3t_core::secrets::crypto::Payload;
+use a3t_core::secrets::store::{self, Layer};
+use a3t_core::secrets::{dotenv, guard, keys, run};
+use a3t_core::{Error, Home, Project, Result};
+use clap::{Args, Subcommand};
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+
+#[derive(Subcommand)]
+pub enum KeyAction {
+    /// Create this machine's key and signing key, and add them to the vault
+    Init,
+    /// Create the offline recovery key and store it in the macOS keychain
+    Recovery,
+    /// Trust the vault commits of a machine that joined
+    Approve {
+        machine: String,
+        /// Expected SHA256 fingerprint of the machine's signing key
+        #[arg(long)]
+        fingerprint: Option<String>,
+    },
+}
+
+#[derive(Args)]
+pub struct Target {
+    /// Use the global layer instead of this project
+    #[arg(long, conflicts_with = "env")]
+    global: bool,
+    /// Use this environment of the project (default: base)
+    #[arg(long)]
+    env: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum SecretsAction {
+    /// Add a new version of a secret. The value comes from stdin, never an argument
+    Set {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+        /// Store this file as a file secret
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// List names, layers and versions, never values
+    List { pattern: Option<String> },
+    /// Run a command with this project's secrets
+    Run {
+        #[arg(long)]
+        env: Option<String>,
+        /// Show each name and its layer instead of running anything
+        #[arg(long)]
+        explain: bool,
+        /// Keep the value of a name that the environment already holds
+        #[arg(long)]
+        keep_existing: bool,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// List every version of a secret
+    History {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Make an older version the one in use
+    Use {
+        name: String,
+        version: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Mark a secret deleted on every machine
+    Delete {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Import the names and values of a dotenv file. It prints counts, never a value
+    Import {
+        file: PathBuf,
+        #[command(flatten)]
+        target: Target,
+        /// Compare with the store and write nothing
+        #[arg(long)]
+        check: bool,
+    },
+    /// Re-encrypt every secret to the current recipients
+    Rotate,
+}
+
+pub struct Outcome {
+    pub lines: Vec<String>,
+    pub code: i32,
+}
+
+impl From<Vec<String>> for Outcome {
+    fn from(lines: Vec<String>) -> Self {
+        Outcome { lines, code: 0 }
+    }
+}
+
+pub fn key(home: &Home, action: KeyAction) -> Result<Outcome> {
+    Ok(match action {
+        KeyAction::Init => keys::init(home, &home.settings()?.machine)?,
+        KeyAction::Recovery => keys::recovery(home)?,
+        KeyAction::Approve {
+            machine,
+            fingerprint,
+        } => {
+            let line = match fingerprint {
+                Some(fp) => keys::approve(home, &machine, &fp)?,
+                None => approve_interactive(home, &machine)?,
+            };
+            vec![line]
+        }
+    }
+    .into())
+}
+
+fn approve_interactive(home: &Home, machine: &str) -> Result<String> {
+    let pending = keys::pending_signer(home, machine)?;
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::new(format!(
+            "remote signer for {machine} has fingerprint {}. Verify it on {machine} (`az key init`), then run `az key approve {machine} --fingerprint {}`",
+            pending.fingerprint, pending.fingerprint
+        )));
+    }
+    use std::io::Write;
+    eprint!(
+        "remote signer for {machine} has fingerprint {}.\nApprove this machine? [y/N]: ",
+        pending.fingerprint
+    );
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    let yes = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    if !yes {
+        return Err(Error::new(format!("{machine} was not approved")));
+    }
+    keys::approve(home, machine, &pending.fingerprint)
+}
+
+pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Result<Outcome> {
+    let machine = || home.settings().map(|s| s.machine);
+    Ok(match action {
+        SecretsAction::Set { name, target, file } => {
+            let layer = layer(cwd, &target)?;
+            let payload = match file {
+                Some(path) => Payload::File {
+                    name: path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .ok_or_else(|| Error::new("--file needs a file path"))?,
+                    bytes: std::fs::read(&path)?,
+                },
+                None => Payload::Value(read_value(&name)?),
+            };
+            vec![store::set(home, &layer, &name, &payload, &machine()?)?].into()
+        }
+        SecretsAction::List { pattern } => {
+            let project = Project::find(cwd).ok().map(|p| p.name);
+            store::list(home, project.as_deref(), pattern.as_deref())?.into()
+        }
+        SecretsAction::Run {
+            env,
+            explain,
+            keep_existing,
+            command,
+        } => {
+            let project = Project::find(cwd)?;
+            let globals = globals(&project);
+            if explain {
+                run::explain(home, &project.name, env.as_deref(), &globals, keep_existing)?.into()
+            } else {
+                let code = run::run(
+                    home,
+                    &project.name,
+                    env.as_deref(),
+                    &globals,
+                    keep_existing,
+                    &command,
+                )?;
+                Outcome {
+                    lines: vec![],
+                    code,
+                }
+            }
+        }
+        SecretsAction::History { name, target } => {
+            store::history(home, &layer(cwd, &target)?, &name)?.into()
+        }
+        SecretsAction::Use {
+            name,
+            version,
+            target,
+        } => vec![store::pin(home, &layer(cwd, &target)?, &name, &version)?].into(),
+        SecretsAction::Delete { name, target } => vec![store::delete(
+            home,
+            &layer(cwd, &target)?,
+            &name,
+            &machine()?,
+        )?]
+        .into(),
+        SecretsAction::Import {
+            file,
+            target,
+            check,
+        } => {
+            let layer = layer(cwd, &target)?;
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| Error::new(format!("cannot read {}: {e}", file.display())))?;
+            let entries = dotenv::parse(&text)?;
+            let imported = store::import(home, &layer, &entries, &machine()?, check)?;
+            Outcome {
+                lines: imported.lines,
+                code: if imported.ok { 0 } else { 1 },
+            }
+        }
+        SecretsAction::Rotate => store::rotate(home)?.into(),
+    })
+}
+
+pub fn guard() -> Result<Outcome> {
+    use std::io::Read;
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let (lines, code) = match guard::decide(&input, &std::env::current_dir()?)? {
+        guard::Verdict::Pass => (vec![], 0),
+        guard::Verdict::Refuse => {
+            eprintln!("{}", guard::MESSAGE);
+            (vec![], 2)
+        }
+        guard::Verdict::RefuseAsJson => (vec![guard::deny_as_json()], 0),
+    };
+    Ok(Outcome { lines, code })
+}
+
+fn layer(cwd: &std::path::Path, target: &Target) -> Result<Layer> {
+    if target.global {
+        return Ok(Layer::Global);
+    }
+    Layer::project(&Project::find(cwd)?.name, target.env.as_deref())
+}
+
+pub fn globals(project: &Project) -> Vec<String> {
+    project
+        .table
+        .get("secrets")
+        .and_then(|s| s.get("global"))
+        .and_then(|g| g.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| i.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_value(name: &str) -> Result<Vec<u8>> {
+    if std::io::stdin().is_terminal() {
+        let value = rpassword::prompt_password(format!("value for {name}: "))?;
+        return Ok(value.into_bytes());
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin().read_to_end(&mut bytes)?;
+    if bytes.ends_with(b"\n") {
+        bytes.pop();
+    }
+    if bytes.is_empty() {
+        return Err(Error::new("no value on stdin"));
+    }
+    Ok(bytes)
+}

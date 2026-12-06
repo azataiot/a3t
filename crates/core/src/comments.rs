@@ -1,0 +1,1002 @@
+use crate::agent::Detected;
+use crate::secrets::stamp;
+use crate::ui_feedback::UiTarget;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static EVENT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_seq() -> u64 {
+    EVENT_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+pub const STATUSES: [&str; 4] = ["open", "addressed", "done", "declined"];
+pub const VERDICTS: [&str; 2] = ["approve", "request_changes"];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Anchor {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub nth: Option<u32>,
+    pub section: Option<String>,
+    pub intent: Option<String>,
+    pub ui_target: Option<Box<UiTarget>>,
+}
+
+impl Anchor {
+    fn clean(value: Option<String>, limit: usize) -> Option<String> {
+        let s = value?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(trimmed.chars().take(limit).collect())
+    }
+
+    pub fn normalized(self) -> Self {
+        let intent = match self.intent.as_deref().map(str::trim) {
+            Some("delete") => Some("delete".to_string()),
+            _ => None,
+        };
+        Anchor {
+            before: Self::clean(self.before, 64),
+            after: Self::clean(self.after, 64),
+            nth: self.nth.filter(|n| *n > 0),
+            section: Self::clean(self.section, 120),
+            intent,
+            ui_target: self.ui_target,
+        }
+    }
+}
+
+// Each comment and each reply is its own file in `comments/` of the doc. Two
+// machines that comment or reply at the same time add different files, so
+// git never has to merge one file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Event {
+    Comment {
+        id: String,
+        at: String,
+        author: String,
+        quote: String,
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nth: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ui_target: Option<Box<UiTarget>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        imported_from: Option<String>,
+    },
+    Edit {
+        to: String,
+        at: String,
+        author: String,
+        body: String,
+    },
+    Delete {
+        to: String,
+        at: String,
+        author: String,
+    },
+    Reply {
+        to: String,
+        at: String,
+        author: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        status: String,
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        imported_from: Option<String>,
+    },
+    // The owner's Send: the review round an agent waits for, with the
+    // threads open at that moment and the doc's git blob it was read at.
+    Round {
+        id: String,
+        at: String,
+        author: String,
+        comments: Vec<String>,
+        blob: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    Answer {
+        round: String,
+        at: String,
+        author: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    Question {
+        id: String,
+        question: String,
+        at: String,
+        author: String,
+        choices: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Thread {
+    pub id: String,
+    pub at: String,
+    pub author: String,
+    pub quote: String,
+    pub body: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub nth: Option<u32>,
+    pub section: Option<String>,
+    pub intent: Option<String>,
+    pub ui_target: Option<Box<UiTarget>>,
+    pub edited: bool,
+    pub sent_in_round: bool,
+    pub status: String,
+    pub replies: Vec<Reply>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub at: String,
+    pub author: String,
+    pub agent: Option<String>,
+    pub status: String,
+    pub body: String,
+    pub imported_from: Option<String>,
+}
+
+impl Thread {
+    pub fn is_open(&self) -> bool {
+        self.status == "open" || self.status == "addressed"
+    }
+
+    // An open thread whose last word is an agent's, or any thread marked
+    // addressed, waits on the owner. With no reply yet, the last word is
+    // the opening comment.
+    pub fn waits_on_owner(&self) -> bool {
+        if self.status == "addressed" {
+            return true;
+        }
+        let last = self.replies.last().map_or(&self.author, |r| &r.author);
+        self.status == "open" && last.starts_with("agent@")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Round {
+    pub id: String,
+    pub at: String,
+    pub author: String,
+    pub comments: Vec<String>,
+    pub blob: String,
+    pub verdict: String,
+    pub note: String,
+    pub answered: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionAnswer {
+    pub id: String,
+    pub question: String,
+    pub at: String,
+    pub author: String,
+    pub choices: Vec<String>,
+    pub note: String,
+}
+
+// The threads that could be read, and every event file that could not, so a
+// reader never takes a partial list for the whole one.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub threads: Vec<Thread>,
+    pub rounds: Vec<Round>,
+    pub questions: Vec<QuestionAnswer>,
+    pub unreadable: Vec<String>,
+}
+
+pub fn open_round(loaded: &Loaded) -> Option<&Round> {
+    loaded.rounds.iter().rev().find(|r| !r.answered)
+}
+
+pub fn check_id(id: &str) -> Result<()> {
+    let ok = id.starts_with("c-")
+        && (10..=80).contains(&id.len())
+        && id[2..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(format!("{id:?} is not a comment id")))
+    }
+}
+
+pub fn check_round_id(id: &str) -> Result<()> {
+    let ok = id.starts_with("s-")
+        && (10..=80).contains(&id.len())
+        && id[2..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(format!("{id:?} is not a round id")))
+    }
+}
+
+pub fn check_question_key(key: &str) -> Result<()> {
+    let ok = !key.is_empty()
+        && key.len() <= 80
+        && !key.starts_with('.')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(format!("{key:?} is not a question key")))
+    }
+}
+
+pub fn new_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!(
+        "c-{}-{:x}{:x}{:x}",
+        stamp::now().replace(['T', '.', 'Z'], ""),
+        std::process::id(),
+        nanos,
+        next_seq()
+    )
+}
+
+pub(crate) fn refuse_linked_dir(dir: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(Error::new(format!("{} is a symlink", dir.display())));
+    }
+    Ok(())
+}
+
+pub fn load(dir: &Path) -> Result<Loaded> {
+    refuse_linked_dir(dir)?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut events = Vec::new();
+    let mut unreadable = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if path.extension().is_none_or(|e| e != "json") || kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() {
+            unreadable.push(format!("{}: not a plain file", path.display()));
+            continue;
+        }
+        let event = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str::<Event>(&text).map_err(|e| e.to_string()))
+            .and_then(|event| match &event {
+                Event::Round { id: round, .. } | Event::Answer { round, .. } => {
+                    check_round_id(round)
+                        .map(|()| event)
+                        .map_err(|e| e.to_string())
+                }
+                Event::Comment {
+                    ui_target: Some(target),
+                    ..
+                } => target.validate().map(|()| event).map_err(|e| e.to_string()),
+                Event::Question { question, .. } => check_question_key(question)
+                    .map(|()| event)
+                    .map_err(|e| e.to_string()),
+                _ => Ok(event),
+            });
+        match event {
+            Ok(event) => events.push((entry.file_name(), event)),
+            Err(e) => unreadable.push(format!("{}: {e}", path.display())),
+        }
+    }
+    unreadable.sort();
+    let at = |e: &Event| match e {
+        Event::Comment { at, .. }
+        | Event::Edit { at, .. }
+        | Event::Delete { at, .. }
+        | Event::Reply { at, .. }
+        | Event::Round { at, .. }
+        | Event::Answer { at, .. }
+        | Event::Question { at, .. } => at.clone(),
+    };
+    // Events with one time keep the order of their file names, which the
+    // writers number for this.
+    events.sort_by(|a, b| (at(&a.1), &a.0).cmp(&(at(&b.1), &b.0)));
+    let events: Vec<Event> = events.into_iter().map(|(_, e)| e).collect();
+    let mut threads: Vec<Thread> = Vec::new();
+    for event in &events {
+        if let Event::Comment {
+            id,
+            at,
+            author,
+            quote,
+            body,
+            before,
+            after,
+            nth,
+            section,
+            intent,
+            ui_target,
+            ..
+        } = event
+        {
+            threads.push(Thread {
+                id: id.clone(),
+                at: at.clone(),
+                author: author.clone(),
+                quote: quote.clone(),
+                body: body.clone(),
+                before: before.clone(),
+                after: after.clone(),
+                nth: *nth,
+                section: section.clone(),
+                intent: intent.clone(),
+                ui_target: ui_target.clone(),
+                edited: false,
+                sent_in_round: false,
+                status: "open".to_string(),
+                replies: Vec::new(),
+            });
+        }
+    }
+    let mut deleted = std::collections::HashSet::new();
+    for event in &events {
+        match event {
+            Event::Edit { to, body, .. } => {
+                if let Some(t) = threads.iter_mut().find(|t| &t.id == to) {
+                    t.body = body.clone();
+                    t.edited = true;
+                }
+            }
+            Event::Delete { to, .. } => {
+                deleted.insert(to.clone());
+            }
+            Event::Reply {
+                to,
+                at,
+                author,
+                agent,
+                status,
+                body,
+                imported_from,
+                ..
+            } => {
+                if let Some(t) = threads.iter_mut().find(|t| &t.id == to) {
+                    t.status = status.clone();
+                    t.replies.push(Reply {
+                        at: at.clone(),
+                        author: author.clone(),
+                        agent: agent.clone(),
+                        status: status.clone(),
+                        body: body.clone(),
+                        imported_from: imported_from.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    threads.retain(|t| !deleted.contains(&t.id));
+
+    let mut rounds: Vec<Round> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Round {
+                id,
+                at,
+                author,
+                comments,
+                blob,
+                verdict,
+                note,
+            } => Some(Round {
+                id: id.clone(),
+                at: at.clone(),
+                author: author.clone(),
+                comments: comments.clone(),
+                blob: blob.clone(),
+                verdict: verdict
+                    .clone()
+                    .unwrap_or_else(|| "request_changes".to_string()),
+                note: note.clone().unwrap_or_default(),
+                answered: false,
+            }),
+            _ => None,
+        })
+        .collect();
+    for round in &rounds {
+        for cid in &round.comments {
+            if let Some(t) = threads.iter_mut().find(|t| &t.id == cid) {
+                t.sent_in_round = true;
+            }
+        }
+    }
+    for event in &events {
+        if let Event::Answer { round, .. } = event
+            && let Some(r) = rounds.iter_mut().find(|r| &r.id == round)
+        {
+            r.answered = true;
+        }
+    }
+
+    let mut questions: Vec<QuestionAnswer> = Vec::new();
+    for event in &events {
+        if let Event::Question {
+            id,
+            question,
+            at,
+            author,
+            choices,
+            note,
+        } = event
+        {
+            let answer = QuestionAnswer {
+                id: id.clone(),
+                question: question.clone(),
+                at: at.clone(),
+                author: author.clone(),
+                choices: choices.clone(),
+                note: note.clone().unwrap_or_default(),
+            };
+            if let Some(slot) = questions.iter_mut().find(|q| q.question == *question) {
+                *slot = answer;
+            } else {
+                questions.push(answer);
+            }
+        }
+    }
+
+    Ok(Loaded {
+        threads,
+        rounds,
+        questions,
+        unreadable,
+    })
+}
+
+// Adding the same id twice is a no-op, so a form sent again after a lost
+// response does not create a second comment.
+pub fn add(dir: &Path, id: &str, author: &str, quote: &str, body: &str) -> Result<String> {
+    add_anchored(dir, id, author, quote, body, Anchor::default())
+}
+
+pub fn add_anchored(
+    dir: &Path,
+    id: &str,
+    author: &str,
+    quote: &str,
+    body: &str,
+    anchor: Anchor,
+) -> Result<String> {
+    check_id(id)?;
+    if body.trim().is_empty() {
+        return Err(Error::invalid("a comment needs a text"));
+    }
+    refuse_linked_dir(dir)?;
+    let path = dir.join(format!("{id}.json"));
+    // The same id with the same text is a resent form and changes nothing.
+    // The same id with another text is a reused form, so it is refused
+    // rather than dropped without a word.
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if !meta.is_file() {
+            return Err(Error::new(format!(
+                "{} is not a comment file",
+                path.display()
+            )));
+        }
+        let same = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Event>(&t).ok())
+            .is_some_and(|e| matches!(e, Event::Comment { body: ref b, ref ui_target, .. } if b == body && ui_target == &anchor.ui_target));
+        if same {
+            return Ok(id.to_string());
+        }
+        return Err(if anchor.ui_target.is_some() {
+            Error::conflict("this submission id already belongs to another note or target")
+        } else {
+            Error::invalid(
+                "this form was already sent with another text: reload the page and write the comment again",
+            )
+        });
+    }
+    let anchor = anchor.normalized();
+    write_event(
+        dir,
+        &path,
+        &Event::Comment {
+            id: id.to_string(),
+            at: stamp::now(),
+            author: author.to_string(),
+            quote: quote.to_string(),
+            body: body.to_string(),
+            before: anchor.before,
+            after: anchor.after,
+            nth: anchor.nth,
+            section: anchor.section,
+            intent: anchor.intent,
+            ui_target: anchor.ui_target,
+            imported_from: None,
+        },
+    )?;
+    Ok(id.to_string())
+}
+
+pub(crate) fn event_nonce() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!("{nanos:08x}-{:04x}", next_seq())
+}
+
+pub fn edit(dir: &Path, to: &str, author: &str, body: &str) -> Result<()> {
+    check_id(to)?;
+    if body.trim().is_empty() {
+        return Err(Error::new("a comment needs a text"));
+    }
+    let loaded = load(dir)?;
+    let thread = loaded
+        .threads
+        .iter()
+        .find(|t| t.id == to)
+        .ok_or_else(|| Error::new(format!("no comment {to}")))?;
+    if thread.author != author {
+        return Err(Error::new("only the comment author can edit it"));
+    }
+    if thread.sent_in_round {
+        return Err(Error::new(
+            "this comment was already sent in a review round",
+        ));
+    }
+    let at = stamp::now();
+    let path = dir.join(format!(
+        "{to}.edit.{}.{}.{}.json",
+        at.replace(['T', '.', 'Z'], ""),
+        event_nonce(),
+        file_tag(author)
+    ));
+    write_event(
+        dir,
+        &path,
+        &Event::Edit {
+            to: to.to_string(),
+            at,
+            author: author.to_string(),
+            body: body.to_string(),
+        },
+    )
+}
+
+pub fn delete(dir: &Path, to: &str, author: &str) -> Result<()> {
+    check_id(to)?;
+    let loaded = load(dir)?;
+    let thread = loaded
+        .threads
+        .iter()
+        .find(|t| t.id == to)
+        .ok_or_else(|| Error::new(format!("no comment {to}")))?;
+    if thread.author != author {
+        return Err(Error::new("only the comment author can delete it"));
+    }
+    if thread.sent_in_round {
+        return Err(Error::new(
+            "this comment was already sent in a review round",
+        ));
+    }
+    let at = stamp::now();
+    let path = dir.join(format!(
+        "{to}.delete.{}.{}.{}.json",
+        at.replace(['T', '.', 'Z'], ""),
+        event_nonce(),
+        file_tag(author)
+    ));
+    write_event(
+        dir,
+        &path,
+        &Event::Delete {
+            to: to.to_string(),
+            at,
+            author: author.to_string(),
+        },
+    )
+}
+
+pub fn reply(
+    dir: &Path,
+    to: &str,
+    author: &str,
+    by: Option<&Detected>,
+    status: &str,
+    body: &str,
+) -> Result<()> {
+    check_id(to)?;
+    if !STATUSES.contains(&status) {
+        return Err(Error::new(format!(
+            "status must be one of {}",
+            STATUSES.join(", ")
+        )));
+    }
+    if !load(dir)?.threads.iter().any(|t| t.id == to) {
+        return Err(Error::new(format!("no comment {to}")));
+    }
+    let at = stamp::now();
+    let path = dir.join(format!(
+        "{to}.reply.{}.{}.{}.json",
+        at.replace(['T', '.', 'Z'], ""),
+        event_nonce(),
+        file_tag(author)
+    ));
+    write_event(
+        dir,
+        &path,
+        &Event::Reply {
+            to: to.to_string(),
+            at,
+            author: author.to_string(),
+            agent: by.map(|d| d.name.clone()),
+            session: by.and_then(|d| d.session.clone()),
+            status: status.to_string(),
+            body: body.to_string(),
+            imported_from: None,
+        },
+    )
+}
+
+// A Send while a round is open returns that round, so a form sent twice
+// gives the agent one round, not two.
+pub fn send(dir: &Path, author: &str, blob: &str) -> Result<String> {
+    send_verdict(dir, author, blob, "request_changes", "")
+}
+
+pub fn send_verdict(
+    dir: &Path,
+    author: &str,
+    blob: &str,
+    verdict: &str,
+    note: &str,
+) -> Result<String> {
+    if !VERDICTS.contains(&verdict) {
+        return Err(Error::new(format!(
+            "verdict must be one of {}",
+            VERDICTS.join(", ")
+        )));
+    }
+    let loaded = load(dir)?;
+    if let Some(round) = open_round(&loaded) {
+        if round.verdict == verdict {
+            return Ok(round.id.clone());
+        }
+        return Err(Error::new(format!(
+            "round {} is already open with verdict {}",
+            round.id, round.verdict
+        )));
+    }
+    let comments: Vec<String> = loaded
+        .threads
+        .into_iter()
+        .filter(|t| t.is_open())
+        .map(|t| t.id)
+        .collect();
+    let note = note.trim();
+    if verdict == "request_changes" && comments.is_empty() && note.is_empty() {
+        return Err(Error::invalid("no open comment to send"));
+    }
+    let id = format!("s-{}", &new_id()[2..]);
+    write_event(
+        dir,
+        &dir.join(format!("{id}.json")),
+        &Event::Round {
+            id: id.clone(),
+            at: stamp::now(),
+            author: author.to_string(),
+            comments,
+            blob: blob.to_string(),
+            verdict: Some(verdict.to_string()),
+            note: (!note.is_empty()).then(|| note.to_string()),
+        },
+    )?;
+    Ok(id)
+}
+
+pub fn answer_question(
+    dir: &Path,
+    question: &str,
+    author: &str,
+    choices: Vec<String>,
+    note: &str,
+) -> Result<String> {
+    check_question_key(question)?;
+    let choices: Vec<String> = choices
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+    let note = note.trim();
+    if choices.is_empty() && note.is_empty() {
+        return Err(Error::new("pick a choice or write a note"));
+    }
+    let id = format!("q-{}", &new_id()[2..]);
+    let at = stamp::now();
+    write_event(
+        dir,
+        &dir.join(format!("{id}.{}.json", file_tag(author))),
+        &Event::Question {
+            id: id.clone(),
+            question: question.to_string(),
+            at,
+            author: author.to_string(),
+            choices,
+            note: (!note.is_empty()).then(|| note.to_string()),
+        },
+    )?;
+    Ok(id)
+}
+
+pub fn answer(dir: &Path, round: &str, author: &str, by: Option<&Detected>) -> Result<()> {
+    check_round_id(round)?;
+    if !load(dir)?.rounds.iter().any(|r| r.id == round) {
+        return Err(Error::new(format!("no round {round}")));
+    }
+    let at = stamp::now();
+    write_event(
+        dir,
+        &dir.join(format!(
+            "{round}.answer.{}.{}.{}.json",
+            at.replace(['T', '.', 'Z'], ""),
+            event_nonce(),
+            file_tag(author)
+        )),
+        &Event::Answer {
+            round: round.to_string(),
+            at,
+            author: author.to_string(),
+            agent: by.map(|d| d.name.clone()),
+            session: by.and_then(|d| d.session.clone()),
+        },
+    )
+}
+
+pub(crate) fn file_tag(author: &str) -> String {
+    author
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+pub(crate) fn write_event(dir: &Path, path: &Path, event: &impl Serialize) -> Result<()> {
+    refuse_linked_dir(dir)?;
+    std::fs::create_dir_all(dir)?;
+    let text = serde_json::to_string_pretty(event).map_err(|e| Error::new(e.to_string()))?;
+    crate::fs_util::create_atomic(path, format!("{text}\n").as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(author: &str, replies: &[&str]) -> Thread {
+        Thread {
+            id: "c-0000000000".to_string(),
+            at: String::new(),
+            author: author.to_string(),
+            quote: String::new(),
+            body: String::new(),
+            before: None,
+            after: None,
+            nth: None,
+            section: None,
+            intent: None,
+            ui_target: None,
+            edited: false,
+            sent_in_round: false,
+            status: "open".to_string(),
+            replies: replies
+                .iter()
+                .map(|a| Reply {
+                    at: String::new(),
+                    author: a.to_string(),
+                    agent: None,
+                    status: "open".to_string(),
+                    body: String::new(),
+                    imported_from: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "a3t-comments-{tag}-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("plan.comments")
+    }
+
+    #[test]
+    fn ui_target_survives_a_comment_event_roundtrip() {
+        let event = serde_json::json!({
+            "kind": "comment", "id": "c-picksearch", "at": "", "author": "sam",
+            "quote": "", "body": "Show the shortcut",
+            "ui_target": {"route": "/", "label": "Search docs", "key": "open-search", "item": "", "tab": ""}
+        });
+        let decoded: Event = serde_json::from_value(event.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["ui_target"],
+            event["ui_target"]
+        );
+    }
+
+    #[test]
+    fn a_round_stays_open_until_an_agent_answers_it() {
+        let dir = scratch("round");
+        let c = add(&dir, &new_id(), "sam", "", "tighten step 2").unwrap();
+        assert!(open_round(&load(&dir).unwrap()).is_none());
+        let round = send(&dir, "sam", "0123abcd").unwrap();
+        let loaded = load(&dir).unwrap();
+        let open = open_round(&loaded).unwrap();
+        assert_eq!(open.id, round);
+        assert_eq!(open.comments, vec![c]);
+        assert_eq!(open.blob, "0123abcd");
+        assert_eq!(open.verdict, "request_changes");
+        answer(&dir, &round, "agent@alpha", None).unwrap();
+        assert!(open_round(&load(&dir).unwrap()).is_none());
+        assert!(answer(&dir, "s-unknown-round", "agent@alpha", None).is_err());
+    }
+
+    #[test]
+    fn an_imported_event_keeps_its_source_and_a_plain_one_has_none() {
+        let plain = r#"{"kind":"comment","id":"c-0000000000","at":"20261203T000000.000Z","author":"sam","quote":"","body":"x"}"#;
+        let Event::Comment { imported_from, .. } = serde_json::from_str(plain).unwrap() else {
+            panic!("not a comment");
+        };
+        assert_eq!(imported_from, None);
+        let event = Event::Comment {
+            id: "c-0000000000".to_string(),
+            at: String::new(),
+            author: "sam".to_string(),
+            quote: String::new(),
+            body: "x".to_string(),
+            before: None,
+            after: None,
+            nth: None,
+            section: None,
+            intent: None,
+            ui_target: None,
+            imported_from: Some("other-tool".to_string()),
+        };
+        let text = serde_json::to_string(&event).unwrap();
+        assert!(text.contains(r#""imported_from":"other-tool""#), "{text}");
+        let written =
+            serde_json::to_string(&serde_json::from_str::<Event>(plain).unwrap()).unwrap();
+        assert!(!written.contains("imported_from"), "{written}");
+    }
+
+    #[test]
+    fn the_last_word_decides_who_a_thread_waits_on() {
+        assert!(thread("agent@alpha", &[]).waits_on_owner());
+        assert!(!thread("sam", &[]).waits_on_owner());
+        assert!(thread("sam", &["agent@alpha"]).waits_on_owner());
+        assert!(!thread("agent@alpha", &["sam"]).waits_on_owner());
+        let mut addressed = thread("sam", &[]);
+        addressed.status = "addressed".to_string();
+        assert!(addressed.waits_on_owner());
+    }
+
+    #[test]
+    fn anchored_comment_roundtrips_and_unsent_drafts_can_be_edited_or_deleted() {
+        let dir = scratch("anchor");
+        let id = add_anchored(
+            &dir,
+            &new_id(),
+            "sam",
+            "batch of 500",
+            "Make it 200",
+            Anchor {
+                before: Some("Rows move in ".to_string()),
+                after: Some(" items.".to_string()),
+                nth: Some(2),
+                section: Some("design".to_string()),
+                intent: Some("delete".to_string()),
+                ui_target: None,
+            },
+        )
+        .unwrap();
+        let loaded = load(&dir).unwrap();
+        let t = &loaded.threads[0];
+        assert_eq!(t.before.as_deref(), Some("Rows move in"));
+        assert_eq!(t.after.as_deref(), Some("items."));
+        assert_eq!(t.nth, Some(2));
+        assert_eq!(t.section.as_deref(), Some("design"));
+        assert_eq!(t.intent.as_deref(), Some("delete"));
+        assert!(!t.sent_in_round);
+
+        edit(&dir, &id, "sam", "Make it 100").unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.threads[0].body, "Make it 100");
+        assert!(loaded.threads[0].edited);
+        assert!(edit(&dir, &id, "other", "nope").is_err());
+
+        send(&dir, "sam", "0123abcd").unwrap();
+        assert!(edit(&dir, &id, "sam", "too late").is_err());
+        assert!(delete(&dir, &id, "sam").is_err());
+
+        let draft = add(&dir, &new_id(), "sam", "", "remove me").unwrap();
+        delete(&dir, &draft, "sam").unwrap();
+        let loaded = load(&dir).unwrap();
+        assert!(!loaded.threads.iter().any(|t| t.id == draft));
+    }
+
+    #[test]
+    fn approve_verdict_works_with_zero_comments_and_question_answers_latest_wins() {
+        let dir = scratch("verdict");
+        let r = send_verdict(&dir, "sam", "abcdef1234", "approve", "Looks solid").unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.rounds[0].id, r);
+        assert_eq!(loaded.rounds[0].verdict, "approve");
+        assert_eq!(loaded.rounds[0].note, "Looks solid");
+
+        answer_question(&dir, "storage-mode", "sam", vec!["Option A".into()], "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        answer_question(
+            &dir,
+            "storage-mode",
+            "sam",
+            vec!["Option B".into()],
+            "safer",
+        )
+        .unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.questions.len(), 1);
+        assert_eq!(loaded.questions[0].choices, vec!["Option B"]);
+        assert_eq!(loaded.questions[0].note, "safer");
+    }
+
+    #[test]
+    fn rapid_ids_and_replies_never_collide() {
+        let dir = scratch("rapid");
+        let ids: std::collections::BTreeSet<String> = (0..16).map(|_| new_id()).collect();
+        assert_eq!(ids.len(), 16);
+        let first = ids.iter().next().unwrap();
+        add(&dir, first, "sam", "", "body").unwrap();
+        for i in 0..8 {
+            reply(&dir, first, "agent@alpha", None, "open", &format!("r{i}")).unwrap();
+        }
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.threads[0].replies.len(), 8);
+    }
+}

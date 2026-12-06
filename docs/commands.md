@@ -1,0 +1,59 @@
+# Commands and agent hooks
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `az setup` | Clone the store and the vault, and write the settings of this machine |
+| `az init` | Link this repo to its project folder as `./a3t` |
+| `az sync` | Commit a3t’s own changes, pull with rebase and push, for the store and the vault |
+| `az doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
+| `az path [--user]` | Print the folder of this project, or the folder for docs that span projects |
+| `az config get <key>` | Print a `[workflow]` value from `az.toml`, with its default |
+| `az url <doc>` | Print the web address of a doc |
+| `az search <words>` | Search the docs of all projects and of the user scope |
+| `az comments <doc>` | Read the comments on a doc, or answer one with `reply` |
+| `az review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
+| `az brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
+| `az docs check`, `az docs fold` | Validate the typed questions of a doc, or make flat docs into folders |
+| `az sheets set`, `list`, `get` | Write, list and print tables with tabs |
+| `az pages add`, `list` | Add and list HTML pages |
+| `az data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
+| `az memory link`, `list`, `show`, `restore` | Agent memory in the store |
+| `az skills list`, `link`, `install` | Skills of the store and of this project |
+| `az rules install` | Link the global rules file for each agent |
+| `az hooks install` | Write the a3t hook entries into the settings of an agent |
+| `az key init`, `recovery`, `approve` | The keys of this machine |
+| `az secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault |
+| `az serve` | Serve the store as web pages |
+| `az update` | Install the latest release, or the release of a tag |
+| `az hook session-start`, `az hook stop`, `az guard` | The commands that the agent hooks call |
+
+Each command prints its flags with `--help`.
+
+## Agent hooks
+
+The agent hooks do the work at each session of Claude Code and Codex. You do not run `az init` and `az sync` by hand there:
+
+```bash
+az hooks install --all   # or one of: claude, codex, agy, grok
+```
+
+The installer writes up to three hooks:
+
+- **Session start**: links the project, syncs, then links the rules, the worktree include file, the project skills and the hub skills.
+- **Stop**: syncs, at most one time in five minutes.
+- **Guard**: refuses a tool call that names a key or a decrypted secret.
+
+Session start and stop do nothing in a repo whose `az.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. A hook never fails a session: each problem becomes one line for the agent.
+
+Antigravity and Grok get only the guard. On a machine with only those agents, run `az sync` and `az skills install --all` by hand.
+
+The installer adds its own entries to the settings of each agent and leaves every other entry alone. This table shows what a3t does for each agent:
+
+| Agent | Name | Hooks file | Hooks | Global rules link | Skills folder |
+|---|---|---|---|---|---|
+| Claude Code | `claude` | `~/.claude/settings.json` | session start, stop, guard | `~/.claude/CLAUDE.md` | `~/.claude/skills` |
+| Codex | `codex` | `~/.codex/hooks.json` | session start, stop, guard | `~/.codex/AGENTS.md` | `~/.agents/skills` |
+| Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
+| Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |

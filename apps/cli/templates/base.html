@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f7f4">
+<title>{{ layout.title_prefix }}{{ layout.title }} · a3t</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316181d'/%3E%3Ctext x='16' y='21.5' font-family='-apple-system,Helvetica,sans-serif' font-size='12' font-weight='700' fill='white' text-anchor='middle'%3Ea3t%3C/text%3E%3C/svg%3E">
+<style>{{ layout.style|safe }}</style>
+</head>
+<body{% block body_class %}{% endblock %}>
+<header class="top"><div class="top-in">
+<a class="mark" href="/" aria-label="a3t home">a3t</a>
+<nav class="crumbs" aria-label="Breadcrumb">
+{%- for c in layout.crumbs %}
+{%- if !loop.first %}<span class="sep" aria-hidden="true">›</span>{% endif %}
+{%- if let Some(href) = c.href %}<a href="{{ href }}">{{ c.label }}</a>{% else %}<span class="here" aria-current="page">{{ c.label }}</span>{% endif %}
+{%- endfor %}
+</nav>
+<div class="top-end">
+{% block header_actions %}{% endblock %}
+{%- if layout.agent_prompt.is_some() %}
+<button type="button" id="a3t_agent-prompt" class="hdr-btn hdr-icon" aria-label="Copy agent prompt" title="Copy agent prompt"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="12" cy="3.5" r="1"/><path d="M9.5 12.5v2"/><path d="M14.5 12.5v2"/><path d="M2.5 13v2"/><path d="M21.5 13v2"/></svg></button>
+{%- endif %}
+{% block ui_actions %}
+<button type="button" id="a3t_viewer-options-button" class="hdr-btn hdr-icon" aria-label="Viewer options" title="Viewer options" popovertarget="a3t_viewer-options">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+</button>
+<div id="a3t_viewer-options" popover>
+<label><input type="checkbox" id="a3t_ui-review-mode" aria-controls="a3t_ui-review-tools" autocomplete="off"> UI review mode</label>
+</div>
+<span id="a3t_ui-review-tools" hidden>
+<button type="button" id="a3t_ui-pick" class="hdr-btn hdr-icon" aria-label="Comment on UI" title="Comment on UI" aria-pressed="false">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.5a3 3 0 0 1-3 3H9l-5 4v-14a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3z"/><path d="M12 7v6m-3-3h6"/></svg>
+</button>
+<a class="hdr-btn hdr-icon" href="/ui-feedback" aria-label="View UI comments" title="View UI comments">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10.5a2 2 0 0 1-2 2H8l-4.5 3v-11a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2z"/><path d="M8 16v.5a2 2 0 0 0 2 2h6l4.5 3V9a2 2 0 0 0-2-2"/></svg>
+</a>
+</span>
+{% endblock %}
+<a data-ui-key="open-search" class="find-open" href="/search" data-find aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m13 13 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><kbd>⌘K</kbd></a>
+</div>
+</div></header>
+<main{% block main_class %}{% endblock %}>
+{% block content %}{% endblock %}
+</main>
+<dialog id="a3t_find" class="find" aria-label="Search docs">
+<input id="a3t_find-q" type="text" enterkeyhint="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
+<ul id="a3t_find-list" class="find-list" role="listbox" aria-label="Results"></ul>
+<p class="find-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></p>
+</dialog>
+<script>
+(function () {
+  var dlg = document.getElementById("a3t_find"), input = document.getElementById("a3t_find-q"), list = document.getElementById("a3t_find-list");
+  if (!dlg || !dlg.showModal || !window.fetch) return;
+  var timer = 0, seq = 0, active = -1, items = [];
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  function show() { if (!dlg.open) dlg.showModal(); input.focus(); input.select(); }
+  function pick(i) {
+    active = i;
+    items.forEach(function (li, j) { li.setAttribute("aria-selected", String(j === i)); });
+    if (items[i]) { input.setAttribute("aria-activedescendant", items[i].id); items[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  }
+  function note(text) { list.textContent = ""; items = []; pick(-1); if (text) list.appendChild(el("li", "find-none", text)); }
+  function draw(hits) {
+    if (!hits.length) return note("No matches");
+    list.textContent = "";
+    items = hits.map(function (h, i) {
+      var li = el("li"), a = el("a", "find-hit"), main = el("span", "find-main"), meta = el("span", "find-meta"), snip = el("span", "snippet");
+      li.id = "find-" + i; li.setAttribute("role", "option");
+      a.href = h.url; a.tabIndex = -1;
+      a.appendChild(el("span", "kind sm " + h.kind_class, h.kind_letter));
+      main.appendChild(el("span", "find-title", h.title));
+      meta.appendChild(el("span", "", h.place));
+      if (h.status) meta.appendChild(el("span", "dot-sep", h.status));
+      main.appendChild(meta);
+      h.snippet.forEach(function (s) { snip.appendChild(s.matched ? el("mark", "", s.text) : document.createTextNode(s.text)); });
+      if (h.snippet.length) main.appendChild(snip);
+      a.appendChild(main); li.appendChild(a); list.appendChild(li);
+      li.addEventListener("mousemove", function () { if (active !== i) pick(i); });
+      return li;
+    });
+    pick(0);
+  }
+  function run() {
+    var q = input.value.trim(), mine = ++seq;
+    if (!q) return note("");
+    fetch("/search/results?q=" + encodeURIComponent(q))
+      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(function (d) { if (mine === seq) draw(d.hits); })
+      .catch(function () { if (mine === seq) note("Search failed. Try again."); });
+  }
+  function go(e) {
+    var a = items[active] && items[active].querySelector("a"), q = input.value.trim();
+    var url = a ? a.href : q ? "/search?q=" + encodeURIComponent(q) : null;
+    if (!url) return;
+    if (e.metaKey || e.ctrlKey) window.open(url, "_blank"); else location.href = url;
+  }
+  function stale() { seq++; pick(-1); items = []; }
+  input.addEventListener("input", function () { clearTimeout(timer); stale(); timer = setTimeout(run, 150); });
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (items.length) pick((active + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+    } else if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); go(e); }
+    else if (e.key === "Escape") { e.preventDefault(); dlg.close(); }
+  });
+  dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); if (dlg.open) dlg.close(); else show(); }
+  });
+  document.querySelectorAll("[data-find]").forEach(function (b) {
+    b.addEventListener("click", function (e) { e.preventDefault(); show(); });
+    if (b.tagName === "INPUT") b.addEventListener("input", function () {
+      input.value = b.value; b.value = ""; stale(); show(); run();
+    });
+  });
+}());
+</script>
+{%- if let Some(prompt) = layout.agent_prompt %}
+<template id="a3t_agent-prompt-text">{{ prompt }}</template>
+<dialog id="a3t_agent-prompt-dlg" class="shortcuts-dlg prompt-dlg" aria-labelledby="a3t_agent-prompt-title">
+<h2 id="a3t_agent-prompt-title">Copy agent prompt</h2>
+<p>This page cannot reach the clipboard. The text is selected: copy it with ⌘C or Ctrl+C.</p>
+<textarea id="a3t_agent-prompt-area" readonly rows="8" spellcheck="false" aria-labelledby="a3t_agent-prompt-title"></textarea>
+<div class="card-actions"><button type="button" id="a3t_agent-prompt-close" class="quiet">Close</button></div>
+</dialog>
+{%- endif %}
+<script>
+(function () {
+  function toast(msg) {
+    var t = document.getElementById("a3t_toast");
+    if (!t) {
+      t = document.createElement("div");
+      t.id = "a3t_toast";
+      t.className = "a3t-toast";
+      t.setAttribute("role", "status");
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.classList.add("on");
+    clearTimeout(t._tm);
+    t._tm = setTimeout(function () { t.classList.remove("on"); }, 1800);
+  }
+  // `done` runs only after the text is on the clipboard. `failed` replaces
+  // the failure toast.
+  function copyText(text, label, done, failed) {
+    function fail() { if (failed) failed(); else toast("Copy failed"); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        toast(label || "Copied");
+        if (done) done();
+      }, fail);
+    } else {
+      fail();
+    }
+  }
+  window.a3t = { toast: toast, copyText: copyText };
+
+  var btn = document.getElementById("a3t_agent-prompt"), tpl = document.getElementById("a3t_agent-prompt-text");
+  var dlg = document.getElementById("a3t_agent-prompt-dlg"), area = document.getElementById("a3t_agent-prompt-area");
+  if (!btn || !tpl) return;
+  function show(text) {
+    if (!dlg || !dlg.showModal) return toast("Copy failed");
+    area.value = text;
+    dlg.showModal();
+    area.focus();
+    area.select();
+  }
+  btn.addEventListener("click", function () {
+    var text = tpl.content.textContent;
+    copyText(text, "Agent prompt copied", null, function () { show(text); });
+  });
+  if (dlg) {
+    document.getElementById("a3t_agent-prompt-close").addEventListener("click", function () { dlg.close(); });
+    dlg.addEventListener("close", function () { btn.focus(); });
+  }
+}());
+</script>
+{% block ui_form %}
+<template id="a3t_comment-card">
+<form class="compose comment-card" method="post">
+<input type="hidden" name="id" value="">
+<input type="hidden" name="quote" value="">
+<input type="hidden" name="before" value="">
+<input type="hidden" name="after" value="">
+<input type="hidden" name="nth" value="1">
+<input type="hidden" name="section" value="">
+<input type="hidden" name="intent" value="">
+<blockquote class="quote"></blockquote>
+<label for="a3t_card-body">Comment</label>
+<textarea id="a3t_card-body" name="body" rows="3" required placeholder="What should change?"></textarea>
+<p class="card-error" role="alert" hidden></p>
+<div class="card-actions"><span class="hint">⌘ Enter sends</span><button type="button" class="quiet" data-card="cancel">Cancel</button><button type="submit">Comment</button></div>
+</form>
+</template>
+<p id="a3t_ui-message" role="status" hidden></p>
+<dialog id="a3t_ui-note" aria-label="Comment on UI"></dialog>
+<script defer src="/assets/ui-feedback.js"></script>
+{% endblock %}
+{% block scripts %}{% endblock %}
+</body>
+</html>

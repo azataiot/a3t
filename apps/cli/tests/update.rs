@@ -1,0 +1,465 @@
+mod common;
+
+use common::*;
+use std::path::PathBuf;
+use std::process::Output;
+
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+struct Installed {
+    real: PathBuf,
+    links: PathBuf,
+    gh: PathBuf,
+    log: PathBuf,
+    bytes: Vec<u8>,
+}
+
+// A copy of the built az, so that no update ever touches the build output.
+fn installed(s: &Sandbox) -> Installed {
+    let bin = s.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_az"), bin.join("az")).unwrap();
+    let links = s.root.join("links");
+    std::fs::create_dir_all(&links).unwrap();
+    for name in ["az", "a3t"] {
+        std::os::unix::fs::symlink(bin.join("az"), links.join(name)).unwrap();
+    }
+    let (gh, log) = fake_gh(s);
+    Installed {
+        real: bin.join("az").canonicalize().unwrap(),
+        bytes: std::fs::read(bin.join("az")).unwrap(),
+        links,
+        gh,
+        log,
+    }
+}
+
+fn run(s: &Sandbox, inst: &Installed, name: &str, args: &[&str]) -> std::process::Command {
+    let link = inst.links.join(name);
+    prepared(
+        inst,
+        s.command(link.to_str().unwrap(), "alpha", &s.root, args),
+    )
+}
+
+fn update_under_umask(s: &Sandbox, inst: &Installed, umask: &str, args: &[&str]) -> Output {
+    let script = format!("umask {umask}; exec \"$0\" \"$@\"");
+    let link = inst.links.join("az");
+    let mut all = vec!["-c", &script, link.to_str().unwrap(), "update"];
+    all.extend_from_slice(args);
+    prepared(inst, s.command("/bin/sh", "alpha", &s.root, &all))
+        .output()
+        .unwrap()
+}
+
+fn prepared(inst: &Installed, mut cmd: std::process::Command) -> std::process::Command {
+    cmd.env("PATH", path_with(&inst.gh))
+        .env("A3T_RELEASE_REPO", "acme/myapp")
+        .env_remove("FAKE_GH_NO_LOGIN");
+    cmd
+}
+
+fn update(s: &Sandbox, inst: &Installed, args: &[&str]) -> Output {
+    let mut all = vec!["update"];
+    all.extend_from_slice(args);
+    run(s, inst, "az", &all).output().unwrap()
+}
+
+fn version(s: &Sandbox, inst: &Installed, name: &str) -> String {
+    let out = run(s, inst, name, &["--version"]).output().unwrap();
+    assert_ok(&out);
+    stdout(&out)
+}
+
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn assert_unchanged(inst: &Installed) {
+    assert_eq!(std::fs::read(&inst.real).unwrap(), inst.bytes);
+    assert_eq!(names(inst.real.parent().unwrap()), ["az"]);
+}
+
+fn assert_fails_with(out: &Output, message: &str) {
+    assert!(!out.status.success(), "stdout: {}", stdout(out));
+    assert_eq!(stdout(out), "");
+    assert!(stderr(out).contains(message), "stderr: {}", stderr(out));
+}
+
+fn gh_log(inst: &Installed) -> String {
+    std::fs::read_to_string(&inst.log).unwrap_or_default()
+}
+
+fn gh_dir_modes(s: &Sandbox) -> Vec<String> {
+    std::fs::read_to_string(s.root.join("gh-dirs.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn version_prints_az_and_the_crate_version_under_both_names() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    assert_eq!(version(&s, &inst, "az"), format!("az {CURRENT}"));
+    assert_eq!(version(&s, &inst, "a3t"), format!("az {CURRENT}"));
+}
+
+#[test]
+fn an_update_replaces_the_real_file_and_keeps_the_old_bytes_as_az_previous() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = inst.real.parent().unwrap();
+    std::fs::write(dir.join("az.previous"), "stale\n").unwrap();
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &[]);
+    assert_ok(&out);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "updated az {CURRENT} -> 99.0.0 in {} (previous kept as az.previous)\n\
+             next: az hooks install --all, az rules install --all, az skills install --all, then az doctor\n\
+             restart az serve if it runs from this binary",
+            inst.real.display()
+        )
+    );
+    assert_eq!(std::fs::read(dir.join("az.previous")).unwrap(), inst.bytes);
+    assert_eq!(version(&s, &inst, "az"), "az 99.0.0");
+    assert_eq!(version(&s, &inst, "a3t"), "az 99.0.0");
+    assert_eq!(names(dir), [".az.update.lock", "az", "az.previous"]);
+
+    let log = gh_log(&inst);
+    let downloads: Vec<&str> = log.lines().filter(|l| l.contains("download")).collect();
+    assert_eq!(downloads.len(), 2, "{log}");
+    assert!(
+        downloads.iter().all(|l| l.contains("--repo acme/myapp")),
+        "{log}"
+    );
+    assert!(
+        downloads[1].starts_with("release download v99.0.0 "),
+        "{log}"
+    );
+    assert!(!log.contains("view"), "{log}");
+}
+
+#[test]
+fn check_prints_both_versions_and_changes_no_file() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &["--check"]);
+    assert_ok(&out);
+    assert_eq!(
+        stdout(&out),
+        format!("az {CURRENT} is installed, the latest release is 99.0.0")
+    );
+    assert_unchanged(&inst);
+    assert!(!gh_log(&inst).contains(".tar.gz"), "{}", gh_log(&inst));
+}
+
+#[test]
+fn no_tag_and_no_newer_release_changes_nothing() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, CURRENT, &format!("az {CURRENT}"));
+    latest(&s, CURRENT);
+
+    let out = update(&s, &inst, &[]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), format!("az {CURRENT} is the latest release"));
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn an_older_tag_installs() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "0.0.1", "az 0.0.1");
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &["v0.0.1"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).starts_with(&format!("updated az {CURRENT} -> 0.0.1 in ")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(version(&s, &inst, "az"), "az 0.0.1");
+}
+
+#[test]
+fn the_current_tag_changes_nothing() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, CURRENT, &format!("az {CURRENT}"));
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &[&format!("v{CURRENT}")]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), format!("az {CURRENT} is already installed"));
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_wrong_hash_leaves_the_binary_and_no_temp_folder() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    let sums = dir.join("az_99.0.0_checksums.txt");
+    let text = std::fs::read_to_string(&sums).unwrap();
+    let archive = format!("az-{}.tar.gz", release_target());
+    let wrong: String = text
+        .lines()
+        .map(|l| {
+            if l.ends_with(&archive) {
+                format!("{}  {archive}\n", "0".repeat(64))
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    std::fs::write(&sums, wrong).unwrap();
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(
+        &out,
+        &format!("{archive} does not match its checksum: az is unchanged"),
+    );
+    assert_unchanged(&inst);
+    assert!(!s.root.join("ran-99.0.0").exists());
+}
+
+#[test]
+fn a_binary_that_prints_another_version_leaves_the_binary_and_no_temp_folder() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 98.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(
+        &out,
+        "the new az printed az 98.0.0, not az 99.0.0: az is unchanged",
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_release_with_no_checksum_file_leaves_the_binary_and_no_temp_folder() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = release(&s, "0.0.1", "az 0.0.1");
+    std::fs::remove_file(dir.join("az_0.0.1_checksums.txt")).unwrap();
+    latest(&s, "0.0.1");
+
+    let out = update(&s, &inst, &["v0.0.1"]);
+    assert_fails_with(&out, "release v0.0.1 has no checksum file");
+    assert_unchanged(&inst);
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(&out, "the latest release has no checksum file");
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn no_gh_names_its_install() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let empty = s.root.join("empty-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+
+    let out = run(&s, &inst, "az", &["update"])
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    assert_fails_with(
+        &out,
+        "install gh from https://cli.github.com, then run gh auth login",
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn no_gh_login_names_gh_auth_login() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = run(&s, &inst, "az", &["update"])
+        .env("FAKE_GH_NO_LOGIN", "1")
+        .output()
+        .unwrap();
+    assert_fails_with(&out, "run gh auth login");
+    assert_unchanged(&inst);
+    assert!(gh_log(&inst).contains("auth status"), "{}", gh_log(&inst));
+}
+
+#[test]
+fn a_folder_that_is_not_writable_names_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    let dir = inst.real.parent().unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let out = update(&s, &inst, &[]);
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_fails_with(
+        &out,
+        &format!(
+            "cannot write {}: run az update as the owner of {}",
+            dir.display(),
+            inst.real.display()
+        ),
+    );
+    assert_unchanged(&inst);
+    assert_eq!(gh_log(&inst), "");
+}
+
+#[test]
+fn a_source_build_names_just_update() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = run(&s, &inst, "az", &["update"])
+        .env_remove("A3T_RELEASE_REPO")
+        .output()
+        .unwrap();
+    assert_fails_with(
+        &out,
+        "this az is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
+    );
+    assert_unchanged(&inst);
+    assert_eq!(gh_log(&inst), "");
+}
+
+#[test]
+fn the_folder_for_downloads_is_private_under_a_group_umask() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update_under_umask(&s, &inst, "0002", &[]);
+    assert_ok(&out);
+    assert_eq!(gh_dir_modes(&s), ["700", "700"]);
+}
+
+#[test]
+fn an_update_under_a_strict_umask_keeps_the_mode_of_the_installed_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    std::fs::set_permissions(&inst.real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update_under_umask(&s, &inst, "0077", &[]);
+    assert_ok(&out);
+    assert_eq!(version(&s, &inst, "az"), "az 99.0.0");
+    assert_eq!(format!("{:o}", mode(&inst.real)), "755");
+}
+
+#[test]
+fn a_second_update_during_the_download_stops_and_keeps_az_previous() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    let dir = inst.real.parent().unwrap();
+    let other = s.root.join("other-az");
+    write(&other, "#!/bin/sh\necho \"az 98.0.0\"\n");
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let second = s.root.join("second-update.sh");
+    write(
+        &second,
+        &format!(
+            "ln -f '{real}' '{previous}' && mv '{other}' '{real}'\n",
+            real = inst.real.display(),
+            previous = dir.join("az.previous").display(),
+            other = other.display(),
+        ),
+    );
+
+    let out = run(&s, &inst, "az", &["update"])
+        .env("FAKE_GH_DURING_ARCHIVE", &second)
+        .output()
+        .unwrap();
+    assert_fails_with(
+        &out,
+        &format!(
+            "another update replaced {} while this one ran: run az --version to see the installed version",
+            inst.real.display()
+        ),
+    );
+    assert_eq!(std::fs::read(dir.join("az.previous")).unwrap(), inst.bytes);
+    assert_eq!(
+        std::fs::read_to_string(&inst.real).unwrap(),
+        "#!/bin/sh\necho \"az 98.0.0\"\n"
+    );
+    assert!(
+        names(dir).iter().all(|n| !n.starts_with(".az.update-")),
+        "{:?}",
+        names(dir)
+    );
+}
+
+#[test]
+fn check_works_in_a_folder_that_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    let dir = inst.real.parent().unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let out = update_under_umask(&s, &inst, "0002", &["--check"]);
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ok(&out);
+    assert_eq!(
+        stdout(&out),
+        format!("az {CURRENT} is installed, the latest release is 99.0.0")
+    );
+    assert_eq!(gh_dir_modes(&s), ["700"]);
+    assert_unchanged(&inst);
+    assert_eq!(names(&s.tmp()), Vec::<String>::new());
+}
+
+#[test]
+fn a_tag_with_a_leading_zero_is_refused() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = release(&s, "1.2.3", "az 1.2.3");
+    std::fs::rename(&dir, s.root.join("releases/v01.2.3")).unwrap();
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &["v01.2.3"]);
+    assert_fails_with(&out, "not a version of the form X.Y.Z: 01.2.3");
+    assert_unchanged(&inst);
+    assert_eq!(gh_log(&inst), "");
+}

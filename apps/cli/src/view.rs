@@ -1,0 +1,677 @@
+use a3t_core::brief::plain;
+use a3t_core::comments::{Reply, Round, Thread};
+use a3t_core::docs::Route;
+use a3t_core::secrets::stamp;
+
+pub const STYLE: &str = include_str!("../templates/style.css");
+pub const DOC_SCRIPT: &str = include_str!("../templates/doc.js");
+
+pub struct Crumb {
+    pub label: String,
+    pub href: Option<String>,
+}
+
+impl Crumb {
+    pub fn link(label: &str, href: String) -> Self {
+        Crumb {
+            label: label.to_string(),
+            href: Some(href),
+        }
+    }
+
+    pub fn here(label: &str) -> Self {
+        Crumb {
+            label: label.to_string(),
+            href: None,
+        }
+    }
+}
+
+pub struct Layout {
+    pub title: String,
+    pub title_prefix: String,
+    pub crumbs: Vec<Crumb>,
+    pub style: &'static str,
+    pub agent_prompt: Option<String>,
+}
+
+impl Layout {
+    pub fn new(title: &str, crumbs: Vec<Crumb>) -> Self {
+        Layout {
+            title: title.to_string(),
+            title_prefix: String::new(),
+            crumbs,
+            style: STYLE,
+            agent_prompt: None,
+        }
+    }
+
+    pub fn with_agent_prompt(mut self, prompt: String) -> Self {
+        self.agent_prompt = Some(prompt);
+        self
+    }
+
+    pub fn with_badge(mut self, count: usize) -> Self {
+        if count > 0 {
+            self.title_prefix = format!("({count}) ");
+        }
+        self
+    }
+}
+
+// The text a new agent gets from the top bar. It names the page by its web
+// path only: the web host can know itself by another address, and `az
+// brief` prints the address of the machine it runs on.
+pub fn doc_prompt(title: &str, project: Option<&str>, name: &str) -> String {
+    let route = Route::Doc {
+        project: project.map(str::to_string),
+        name: name.to_string(),
+    };
+    let place = match project {
+        Some(p) => format!("in project {p}"),
+        None => "in my user docs".to_string(),
+    };
+    [
+        format!("Join the work on the a3t doc \"{}\" {place}.", plain(title)),
+        "a3t keeps docs, comments and review rounds in a git store. The az command reads it."
+            .to_string(),
+        format!("1. Run `az sync`, then `az brief {}`.", route.path()),
+        "2. Read the doc file and the open comments that the brief names.".to_string(),
+        "3. Tell me in three lines what the doc asks for and what you will do first.".to_string(),
+        PROMPT_END.to_string(),
+    ]
+    .join("\n")
+}
+
+pub fn sheet_prompt(title: &str, project: &str, name: &str) -> String {
+    let route = Route::Sheet {
+        project: project.to_string(),
+        name: name.to_string(),
+    };
+    [
+        format!(
+            "Join the work on the a3t sheet \"{}\" in project {project}.",
+            plain(title)
+        ),
+        "a3t keeps docs, sheets and pages in a git store. The az command reads it.".to_string(),
+        format!("1. Run `az sync`, then `az brief {}`.", route.path()),
+        "2. Read the tab files that the brief names.".to_string(),
+        "3. Tell me in three lines what the sheet holds and what you will do first.".to_string(),
+        PROMPT_END.to_string(),
+    ]
+    .join("\n")
+}
+
+const PROMPT_END: &str = "If az is missing or has no brief command, stop and tell me.";
+
+pub struct Ago {
+    pub short: String,
+    pub full: String,
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+pub fn ago(now: i64, at: i64) -> Ago {
+    let (y, m, d) = stamp::civil_from_days(at.div_euclid(86_400));
+    let rem = at.rem_euclid(86_400);
+    let full = format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60
+    );
+    let (this_year, _, _) = stamp::civil_from_days(now.div_euclid(86_400));
+    let gap = now - at;
+    let short = match gap {
+        g if g < 60 => "now".to_string(),
+        g if g < 3600 => format!("{}m", g / 60),
+        g if g < 86_400 => format!("{}h", g / 3600),
+        g if g < 7 * 86_400 => format!("{}d", g / 86_400),
+        _ if y == this_year => format!("{d} {}", MONTHS[m as usize - 1]),
+        _ => format!("{d} {} {y}", MONTHS[m as usize - 1]),
+    };
+    Ago { short, full }
+}
+
+pub fn ago_stamp(now: i64, at: &str) -> Option<Ago> {
+    stamp::epoch(at).map(|t| ago(now, t))
+}
+
+pub struct Badge {
+    pub label: String,
+    pub class: &'static str,
+}
+
+// A doc's status is free text, and most docs are done. Only the status the
+// inbox exists to show gets a color, so it stands out.
+pub fn doc_badge(status: &str) -> Option<Badge> {
+    badge(status, |s| match s {
+        "awaiting_approval" => "attn",
+        "draft" => "draft",
+        "approved" => "ok",
+        _ => "",
+    })
+}
+
+pub fn thread_badge(status: &str) -> Option<Badge> {
+    badge(status, |s| match s {
+        "done" => "ok",
+        "declined" => "no",
+        "addressed" => "linked",
+        _ => "",
+    })
+}
+
+fn badge(status: &str, class: fn(&str) -> &'static str) -> Option<Badge> {
+    let status = status.trim();
+    if status.is_empty() {
+        return None;
+    }
+    Some(Badge {
+        label: status.replace('_', " "),
+        class: class(status),
+    })
+}
+
+pub struct Kind {
+    pub letter: String,
+    pub label: String,
+    pub class: &'static str,
+}
+
+const HUES: [&str; 6] = ["k0", "k1", "k2", "k3", "k4", "k5"];
+
+pub fn kind(kind: &str) -> Kind {
+    let label = if kind.trim().is_empty() {
+        "doc"
+    } else {
+        kind.trim()
+    };
+    let class = match label {
+        "plan" => "k0",
+        "research" => "k1",
+        "note" => "k2",
+        "handoff" => "k6",
+        "bugfix" | "incident" => "k3",
+        "recap" | "review" => "k4",
+        "doc" => "k5",
+        other => HUES[other.bytes().map(usize::from).sum::<usize>() % HUES.len()],
+    };
+    Kind {
+        letter: label
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default(),
+        label: label.to_string(),
+        class,
+    }
+}
+
+pub struct Row {
+    pub href: String,
+    pub title: String,
+    pub kind: Kind,
+    pub status: Option<Badge>,
+    pub context: Option<String>,
+    pub reason: Option<String>,
+    pub reason_kind: &'static str,
+    pub linked: bool,
+    pub disposition: Option<String>,
+    pub open: usize,
+    pub when: Ago,
+    pub at: i64,
+}
+
+pub struct Person {
+    pub name: String,
+    pub initials: String,
+    pub agent: bool,
+}
+
+pub fn person(author: &str) -> Person {
+    match author.strip_prefix("agent@") {
+        Some(machine) => agent_person(format!("Agent on {machine}")),
+        None => {
+            let mut chars = author.chars();
+            let name = match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => "Someone".to_string(),
+            };
+            Person {
+                initials: name.chars().next().unwrap_or('?').to_string(),
+                name,
+                agent: false,
+            }
+        }
+    }
+}
+
+fn agent_person(name: String) -> Person {
+    Person {
+        name,
+        initials: "✦".to_string(),
+        agent: true,
+    }
+}
+
+// An imported reply keeps the author name of the tool it came from, which
+// is no machine.
+fn reply_person(r: &Reply) -> Person {
+    match (r.author.strip_prefix("agent@"), &r.imported_from, &r.agent) {
+        (Some(name), Some(tool), _) => agent_person(format!("{name} ({tool})")),
+        (Some(machine), None, Some(agent)) => agent_person(format!("{agent} on {machine}")),
+        _ => person(&r.author),
+    }
+}
+
+pub struct ReplyView {
+    pub who: Person,
+    pub when: Option<Ago>,
+    pub status: Option<Badge>,
+    pub body: String,
+}
+
+pub struct ThreadView {
+    pub target_link: Option<(String, String)>,
+    pub id: String,
+    pub open: bool,
+    pub addressed: bool,
+    pub status_raw: String,
+    pub waits: bool,
+    pub who: Person,
+    pub when: Option<Ago>,
+    pub status: Option<Badge>,
+    pub quote: String,
+    pub before: String,
+    pub after: String,
+    pub nth: u32,
+    pub section: String,
+    pub intent: String,
+    pub edited: bool,
+    pub can_edit: bool,
+    pub body: String,
+    pub replies: Vec<ReplyView>,
+}
+
+pub fn thread_view(now: i64, owner: &str, t: &Thread) -> ThreadView {
+    ThreadView {
+        target_link: t.ui_target.as_ref().map(|target| {
+            let page = target.page();
+            let label = if page == "/" { "Home" } else { &page };
+            (
+                format!("{page}#ui-comment={}", t.id),
+                format!("{label} / {}", target.label),
+            )
+        }),
+        id: t.id.clone(),
+        open: t.is_open(),
+        addressed: t.status == "addressed",
+        status_raw: t.status.clone(),
+        waits: t.waits_on_owner(),
+        who: person(&t.author),
+        when: ago_stamp(now, &t.at),
+        status: thread_badge(&t.status),
+        quote: t.quote.clone(),
+        before: t.before.clone().unwrap_or_default(),
+        after: t.after.clone().unwrap_or_default(),
+        nth: t.nth.unwrap_or(1),
+        section: t.section.clone().unwrap_or_default(),
+        intent: t.intent.clone().unwrap_or_default(),
+        edited: t.edited,
+        can_edit: !t.sent_in_round && t.author == owner,
+        body: t.body.clone(),
+        replies: t
+            .replies
+            .iter()
+            .map(|r| ReplyView {
+                who: reply_person(r),
+                when: ago_stamp(now, &r.at),
+                status: (r.status != "open")
+                    .then(|| thread_badge(&r.status))
+                    .flatten(),
+                body: r.body.clone(),
+            })
+            .collect(),
+    }
+}
+
+pub struct RoundView {
+    pub number: usize,
+    pub id: String,
+    pub when: Option<Ago>,
+    pub verdict: String,
+    pub verdict_class: &'static str,
+    pub note: String,
+    pub comment_count: usize,
+    pub blob: String,
+    pub answered: bool,
+}
+
+pub fn round_view(now: i64, number: usize, r: &Round) -> RoundView {
+    let (verdict, verdict_class) = if r.verdict == "approve" {
+        ("approved".to_string(), "ok")
+    } else {
+        ("changes".to_string(), "attn")
+    };
+    RoundView {
+        number,
+        id: r.id.clone(),
+        when: ago_stamp(now, &r.at),
+        verdict,
+        verdict_class,
+        note: r.note.clone(),
+        comment_count: r.comments.len(),
+        blob: r.blob.clone(),
+        answered: r.answered,
+    }
+}
+
+pub struct MetaField {
+    pub key: String,
+    pub value: String,
+    pub title: Option<String>,
+    pub copy: Option<String>,
+}
+
+impl MetaField {
+    pub fn new(key: &str, value: String) -> Self {
+        MetaField {
+            key: key.to_string(),
+            value,
+            title: None,
+            copy: None,
+        }
+    }
+
+    fn copyable(key: &str, value: String) -> Self {
+        MetaField {
+            copy: Some(value.clone()),
+            ..MetaField::new(key, value)
+        }
+    }
+}
+
+// The web host is another machine, so the page names the doc file from the
+// home folder of the owner and never shows the absolute path of the host.
+pub fn path_row(store: &std::path::Path, doc: &std::path::Path) -> Option<MetaField> {
+    let rel = doc.strip_prefix(store).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some(MetaField::copyable(
+        "Path",
+        format!("~/.a3t/{}", parts.join("/")),
+    ))
+}
+
+// The labels start with a capital, so they never read as a typed
+// frontmatter key.
+pub struct Handoff {
+    pub who: String,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub uncommitted: usize,
+    pub changed: bool,
+    pub user: Option<String>,
+    pub project: Option<String>,
+    pub worktree: Option<String>,
+    pub linked: bool,
+    pub session: Option<String>,
+}
+
+pub fn handoff(r: &a3t_core::provenance::Record, blob: &str) -> Handoff {
+    Handoff {
+        who: match &r.agent {
+            Some(agent) => format!("{agent} on {}", r.machine),
+            None => format!("Agent on {}", r.machine),
+        },
+        branch: r.branch.clone(),
+        commit: r.commit.as_ref().map(|c| c.chars().take(12).collect()),
+        uncommitted: r.uncommitted.unwrap_or(0),
+        changed: !blob.is_empty() && r.blob != blob,
+        user: r.user.clone(),
+        project: r.project.clone(),
+        worktree: r.worktree.clone(),
+        linked: r.linked,
+        session: r.session.clone(),
+    }
+}
+
+impl Handoff {
+    // The facts a reviewer needs first, on the folded Details element.
+    pub fn summary(&self) -> String {
+        let mut parts = vec![self.who.clone()];
+        match (&self.branch, &self.commit) {
+            (Some(branch), Some(commit)) => parts.push(format!("{branch} @ {commit}")),
+            (Some(one), None) | (None, Some(one)) => parts.push(one.clone()),
+            (None, None) => {}
+        }
+        if self.uncommitted > 0 {
+            parts.push(format!("{} uncommitted", self.uncommitted));
+        }
+        if self.changed {
+            parts.push("doc changed".to_string());
+        }
+        parts.join(" · ")
+    }
+
+    pub fn rows(&self) -> Vec<MetaField> {
+        let details = [("User", &self.user), ("Project", &self.project)];
+        let mut rows: Vec<MetaField> = details
+            .into_iter()
+            .filter_map(|(k, v)| v.clone().map(|v| MetaField::new(k, v)))
+            .collect();
+        if let Some(worktree) = &self.worktree {
+            let kind = if self.linked { "linked" } else { "main" };
+            rows.push(MetaField {
+                value: format!("{worktree} ({kind})"),
+                ..MetaField::copyable("Worktree", worktree.clone())
+            });
+        }
+        if let Some(session) = &self.session {
+            rows.push(MetaField {
+                title: Some(session.clone()),
+                ..MetaField::new("Session", session.chars().take(8).collect())
+            });
+        }
+        rows
+    }
+}
+
+pub fn history_rows(h: &a3t_core::docs::History, imported: bool) -> Vec<MetaField> {
+    if h.revisions == 0 {
+        return Vec::new();
+    }
+    let day = h.first_at.map(|t| {
+        let (y, m, d) = stamp::civil_from_days(t.div_euclid(86_400));
+        format!("{y:04}-{m:02}-{d:02}")
+    });
+    let first = match (&h.first_machine, day) {
+        (Some(machine), _) if imported => Some(format!("imported on {machine}")),
+        (Some(machine), Some(day)) => Some(format!("{machine}, {day}")),
+        (None, Some(day)) => Some(day),
+        _ => None,
+    };
+    first
+        .map(|f| MetaField::new("First synced", f))
+        .into_iter()
+        .chain([MetaField::new("Revisions", h.revisions.to_string())])
+        .collect()
+}
+
+pub struct Chip {
+    pub label: String,
+    pub href: String,
+    pub on: bool,
+}
+
+pub struct Cell {
+    pub text: String,
+    pub num: bool,
+}
+
+fn numeric(text: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let t = text.trim();
+    let t = t.strip_suffix('%').unwrap_or(t);
+    let t = t.strip_prefix(['-', '+']).unwrap_or(t);
+    let (mantissa, exponent) = match t.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e.strip_prefix(['-', '+']).unwrap_or(e))),
+        None => (t, None),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let int_ok = if int.contains(',') {
+        let mut groups = int.split(',');
+        let first = groups.next().unwrap_or("");
+        first.len() <= 3 && digits(first) && groups.all(|g| g.len() == 3 && digits(g))
+    } else {
+        int.is_empty() || digits(int)
+    };
+    int_ok
+        && (frac.is_empty() || digits(frac))
+        && (!int.is_empty() || !frac.is_empty())
+        && exponent.is_none_or(digits)
+}
+
+// A column aligns right when every filled cell under its header is a number.
+// One pass over the cells that exist, so a ragged sheet stays cheap.
+pub fn grid(rows: Vec<Vec<String>>) -> (Vec<Cell>, Vec<Vec<Cell>>) {
+    let mut rows = rows.into_iter();
+    let head = rows.next().unwrap_or_default();
+    let body: Vec<Vec<String>> = rows.collect();
+    let width = body
+        .iter()
+        .map(Vec::len)
+        .chain([head.len()])
+        .max()
+        .unwrap_or(0);
+    let mut filled = vec![false; width];
+    let mut num = vec![true; width];
+    for row in &body {
+        for (i, cell) in row.iter().enumerate() {
+            if !cell.trim().is_empty() {
+                filled[i] = true;
+                num[i] = num[i] && numeric(cell);
+            }
+        }
+    }
+    let num: Vec<bool> = filled.iter().zip(&num).map(|(f, n)| *f && *n).collect();
+    let cells = |r: Vec<String>| {
+        r.into_iter()
+            .enumerate()
+            .map(|(i, text)| Cell { text, num: num[i] })
+            .collect()
+    };
+    (cells(head), body.into_iter().map(cells).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handoff_has_its_own_colour() {
+        let known = [
+            "plan", "research", "note", "handoff", "bugfix", "recap", "doc",
+        ];
+        let handoff = kind("handoff").class;
+        assert_eq!(known.iter().filter(|k| kind(k).class == handoff).count(), 1);
+    }
+
+    #[test]
+    fn times_read_as_short_ages() {
+        let now = 1_796_290_200;
+        assert_eq!(ago(now, now - 5).short, "now");
+        assert_eq!(ago(now, now - 300).short, "5m");
+        assert_eq!(ago(now, now - 7_200).short, "2h");
+        assert_eq!(ago(now, now - 3 * 86_400).short, "3d");
+        assert_eq!(ago(now, now - 20 * 86_400).short, "13 Nov");
+        assert_eq!(ago(now, now - 400 * 86_400).short, "29 Oct 2025");
+        assert_eq!(ago(now, now).full, "2026-12-03 09:30 UTC");
+    }
+
+    #[test]
+    fn only_well_formed_numbers_count_as_numbers() {
+        for yes in [
+            "12",
+            "-3.5",
+            "+4",
+            "12%",
+            "1,234,567",
+            "0.25",
+            "1e-5",
+            "2.5E3",
+            ".5",
+        ] {
+            assert!(numeric(yes), "{yes}");
+        }
+        for no in [
+            "12%%", "1,,2", ",12", "1,23", "1.2.3", "nan", "inf", "", "-", "1e", "r01",
+        ] {
+            assert!(!numeric(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_ragged_sheet_aligns_only_the_columns_that_have_numbers() {
+        let mut rows = vec![vec!["a".to_string(), "b".to_string(), "c".to_string()]];
+        rows.push(vec!["1".to_string()]);
+        rows.push(vec!["2".to_string(), "x".to_string()]);
+        let (head, body) = grid(rows);
+        assert!(head[0].num && !head[1].num && !head[2].num);
+        assert!(body[0][0].num && !body[1][1].num);
+    }
+
+    #[test]
+    fn a_stamp_that_does_not_parse_has_no_time() {
+        assert!(ago_stamp(1_796_290_200, "soon").is_none());
+    }
+
+    #[test]
+    fn a_doc_status_is_colored_only_when_it_awaits_approval_or_is_approved() {
+        assert_eq!(doc_badge("awaiting_approval").unwrap().class, "attn");
+        assert_eq!(
+            doc_badge("awaiting_approval").unwrap().label,
+            "awaiting approval"
+        );
+        assert_eq!(doc_badge("approved").unwrap().class, "ok");
+        for neutral in ["done", "failed", "implementing"] {
+            assert_eq!(doc_badge(neutral).unwrap().class, "", "{neutral}");
+        }
+        assert_eq!(doc_badge("draft").unwrap().class, "draft");
+        assert!(doc_badge(" ").is_none());
+    }
+
+    #[test]
+    fn a_thread_status_keeps_its_color() {
+        assert_eq!(thread_badge("done").unwrap().class, "ok");
+        assert_eq!(thread_badge("declined").unwrap().class, "no");
+        assert_eq!(thread_badge("addressed").unwrap().class, "linked");
+        assert_eq!(thread_badge("open").unwrap().class, "");
+    }
+
+    #[test]
+    fn a_column_of_numbers_aligns_right_and_a_mixed_one_does_not() {
+        let rows = [
+            ["run", "loss", "note"],
+            ["r1", "1,204", "Smith, J"],
+            ["r2", "12%", "7"],
+        ]
+        .iter()
+        .map(|r| r.iter().map(|c| c.to_string()).collect())
+        .collect();
+        let (head, body) = grid(rows);
+        assert!(!head[0].num && head[1].num && !head[2].num);
+        assert!(body[0][1].num && !body[1][2].num);
+    }
+}

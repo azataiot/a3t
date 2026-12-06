@@ -1,0 +1,398 @@
+use super::config_dir;
+use super::crypto::{self, Payload};
+use crate::{Error, Home, Result, git};
+use age::pq::{Identity, Recipient};
+use age::secrecy::ExposeSecret;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::str::FromStr;
+
+pub const RECOVERY_TAG: &str = "recovery";
+
+pub fn identity_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("identity"))
+}
+
+pub fn signing_key_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("signing"))
+}
+
+pub fn approved_signers_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("approved_signers"))
+}
+
+pub fn load_identity() -> Result<Identity> {
+    let path = identity_path()?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| Error::new(format!("no key at {}: run `az key init`", path.display())))?;
+    Identity::from_str(text.trim())
+        .map_err(|e| Error::new(format!("{} is not an a3t key: {e}", path.display())))
+}
+
+// One file per Mac in vault/recipients and vault/signers, so two Macs that
+// join at the same time never edit the same file.
+pub fn recipients(vault: &Path) -> Result<Vec<Recipient>> {
+    let mut text = String::new();
+    for file in files_in(&vault.join("recipients")) {
+        text.push_str(&std::fs::read_to_string(file)?);
+        text.push('\n');
+    }
+    let keys: Vec<Recipient> = text
+        .lines()
+        .filter_map(|l| l.split('#').next().map(str::trim))
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            Recipient::from_str(l)
+                .map_err(|e| Error::new(format!("bad recipient in vault/recipients: {e}")))
+        })
+        .collect::<Result<_>>()?;
+    if keys.is_empty() {
+        return Err(Error::new("vault/recipients is empty: run `az key init`"));
+    }
+    Ok(keys)
+}
+
+pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
+    let vault = vault_of(home)?;
+    let dir = config_dir()?;
+    ensure_private_dir(&dir)?;
+    let mut report = Vec::new();
+
+    let path = identity_path()?;
+    if !path.exists() {
+        write_private(
+            &path,
+            format!("{}\n", Identity::generate().to_string().expose_secret()).as_bytes(),
+        )?;
+        report.push(format!("key created at {}", path.display()));
+    }
+    let tag = file_tag(machine)?;
+    let public = load_identity()?.to_public().to_string();
+    if put_file(&vault.join("recipients").join(&tag), &format!("{public}\n"))? {
+        report.push(format!("{machine} added to vault/recipients. Run `az secrets rotate` so old secrets open here too"));
+    }
+
+    let signing = signing_key_path()?;
+    if !signing.exists() {
+        let out = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C"])
+            .arg(format!("{machine}@a3t"))
+            .arg("-f")
+            .arg(&signing)
+            .output()?;
+        if !out.status.success() {
+            return Err(Error::new(format!(
+                "ssh-keygen failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        report.push(format!("signing key created at {}", signing.display()));
+    }
+    let signer = signer_line(machine, &signing)?;
+    if put_file(&vault.join("signers").join(&tag), &format!("{signer}\n"))? {
+        report.push(format!("{machine} added to vault/signers"));
+    }
+    let fp = signer_fingerprint(&signer)?;
+    if report.is_empty() {
+        report.push(format!("{machine} already has its keys ({fp})"));
+    } else {
+        report.push(format!("signing key fingerprint: {fp}"));
+    }
+    Ok(report)
+}
+
+pub struct PendingSigner {
+    pub line: String,
+    pub fingerprint: String,
+}
+
+// Fetches into FETCH_HEAD without updating tracking refs or tags so an
+// unverified remote tip never enters refs/remotes/origin/* or refs/tags/*.
+pub fn pending_signer(home: &Home, machine: &str) -> Result<PendingSigner> {
+    let vault = vault_of(home)?;
+    let branch = git::branch(&vault)?;
+    git::run(
+        &vault,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--refmap=",
+            "origin",
+            &branch,
+        ],
+    )?;
+    let spec = format!("FETCH_HEAD:signers/{}", file_tag(machine)?);
+    let theirs = git::run(&vault, &["show", &spec])
+        .map_err(|_| Error::new(format!("no signer for {machine} in the remote vault")))?;
+    let prefix = format!("{machine}@a3t ");
+    let raw = theirs
+        .lines()
+        .find(|l| l.starts_with(&prefix))
+        .ok_or_else(|| Error::new(format!("signers/{machine} holds no signer for {machine}")))?;
+    let (kind, blob) = ssh_public_key(raw)?;
+    let fingerprint = key_fingerprint(kind, blob)?;
+    let line = format!("{machine}@a3t namespaces=\"git\" {kind} {blob}");
+    Ok(PendingSigner { line, fingerprint })
+}
+
+pub fn approve(home: &Home, machine: &str, expected_fingerprint: &str) -> Result<String> {
+    let pending = pending_signer(home, machine)?;
+    let expected = expected_fingerprint.trim();
+    if pending.fingerprint != expected {
+        return Err(Error::new(format!(
+            "fingerprint mismatch for {machine}: remote has {}, expected {expected}. Nothing was approved",
+            pending.fingerprint
+        )));
+    }
+    ensure_private_dir(&config_dir()?)?;
+    add_line(&approved_signers_path()?, &pending.line, &pending.line)?;
+    Ok(format!(
+        "approved {machine} ({}): its vault commits are now trusted on this machine",
+        pending.fingerprint
+    ))
+}
+
+fn ssh_public_key(line: &str) -> Result<(&str, &str)> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let key_idx = tokens
+        .iter()
+        .position(|t| t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-"))
+        .ok_or_else(|| Error::new("signer line holds no SSH public key"))?;
+    let (Some(kind), Some(blob)) = (tokens.get(key_idx), tokens.get(key_idx + 1)) else {
+        return Err(Error::new("signer line holds an incomplete SSH public key"));
+    };
+    Ok((*kind, *blob))
+}
+
+fn key_fingerprint(kind: &str, blob: &str) -> Result<String> {
+    let mut child = std::process::Command::new("ssh-keygen")
+        .args(["-lf", "-", "-E", "sha256"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::new(format!("cannot run ssh-keygen: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "{kind} {blob}")?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(Error::new(format!(
+            "ssh-keygen fingerprint failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .split_whitespace()
+        .find(|tok| tok.starts_with("SHA256:"))
+        .map(str::to_string)
+        .ok_or_else(|| Error::new("ssh-keygen returned no SHA256 fingerprint"))
+}
+
+pub fn signer_fingerprint(line: &str) -> Result<String> {
+    let (kind, blob) = ssh_public_key(line)?;
+    key_fingerprint(kind, blob)
+}
+
+pub fn recovery(home: &Home) -> Result<Vec<String>> {
+    let vault = vault_of(home)?;
+    let slot = vault.join("recipients").join(RECOVERY_TAG);
+    if slot.exists() || find_recovery()?.is_some() {
+        return Err(Error::new(
+            "a recovery key already exists, in the vault or in the keychain. It is never replaced",
+        ));
+    }
+    let identity = Identity::generate();
+    store_recovery(identity.to_string().expose_secret())?;
+    put_file(&slot, &format!("{}\n", identity.to_public()))?;
+
+    let stored = Identity::from_str(read_recovery()?.trim())
+        .map_err(|e| Error::new(format!("the stored recovery key does not parse: {e}")))?;
+    let probe = b"a3t recovery check".to_vec();
+    let sealed = crypto::seal(&recipients(&vault)?, &Payload::Value(probe.clone()))?;
+    match crypto::open(&stored, &sealed)? {
+        Payload::Value(bytes) if bytes == probe => {}
+        _ => return Err(Error::new("the recovery key failed its test decrypt")),
+    }
+    Ok(vec![
+        "recovery key stored and proven by a test decrypt".to_string(),
+        "run `az secrets rotate` so every secret also opens with it".to_string(),
+    ])
+}
+
+fn vault_of(home: &Home) -> Result<PathBuf> {
+    let vault = home.vault();
+    if !vault.join(".git").exists() {
+        return Err(Error::new(format!(
+            "no vault at {}: run `az setup`",
+            vault.display()
+        )));
+    }
+    Ok(vault)
+}
+
+pub(crate) fn signer_line(machine: &str, key: &Path) -> Result<String> {
+    let public = std::fs::read_to_string(key.with_extension("pub"))?;
+    let mut fields = public.split_whitespace();
+    let (Some(kind), Some(blob)) = (fields.next(), fields.next()) else {
+        return Err(Error::new("the signing public key is malformed"));
+    };
+    Ok(format!("{machine}@a3t namespaces=\"git\" {kind} {blob}"))
+}
+
+pub fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+fn file_tag(machine: &str) -> Result<String> {
+    let tag: String = machine
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>()
+        .to_lowercase();
+    if tag.is_empty() || tag == RECOVERY_TAG {
+        return Err(Error::new(format!(
+            "machine name {machine:?} cannot name a key file"
+        )));
+    }
+    Ok(tag)
+}
+
+fn put_file(path: &Path, text: &str) -> Result<bool> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)?;
+    Ok(true)
+}
+
+fn add_line(path: &Path, needle: &str, line: &str) -> Result<bool> {
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    if existing.lines().any(|l| l.contains(needle)) {
+        return Ok(false);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        file.write_all(b"\n")?;
+    }
+    writeln!(file, "{line}")?;
+    Ok(true)
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+const KEYCHAIN_SERVICE: &str = "a3t recovery key";
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ACCOUNT: &str = "a3t";
+
+// Tests and machines without a keychain store the recovery key in a file
+// named by A3T_RECOVERY_FILE instead. Release builds ignore that variable,
+// so a real recovery key only ever lands in the keychain.
+fn recovery_file() -> Option<std::ffi::OsString> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("A3T_RECOVERY_FILE")
+    } else {
+        None
+    }
+}
+
+fn store_recovery(secret: &str) -> Result<()> {
+    if let Some(path) = recovery_file() {
+        return write_private(Path::new(&path), format!("{secret}\n").as_bytes());
+    }
+    keychain_store(secret)
+}
+
+fn read_recovery() -> Result<String> {
+    find_recovery()?.ok_or_else(|| Error::new("no recovery key is stored"))
+}
+
+// None only when no key is stored. Any other read error stops recovery,
+// so an unreadable keychain never counts as an empty one.
+fn find_recovery() -> Result<Option<String>> {
+    if let Some(path) = recovery_file() {
+        return match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        };
+    }
+    keychain_find()
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_store(secret: &str) -> Result<()> {
+    use security_framework::os::macos::keychain::SecKeychain;
+    SecKeychain::default()
+        .and_then(|k| k.add_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, secret.as_bytes()))
+        .map_err(|e| {
+            Error::new(format!(
+                "cannot add the recovery key to the keychain, it is never replaced: {e}"
+            ))
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_find() -> Result<Option<String>> {
+    const NOT_FOUND: i32 = -25300;
+    match security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| Error::new("the keychain item is not text")),
+        Err(e) if e.code() == NOT_FOUND => Ok(None),
+        Err(e) => Err(Error::new(format!("cannot read the keychain: {e}"))),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_store(_: &str) -> Result<()> {
+    Err(Error::new(
+        "recovery key storage uses the macOS keychain. Run `az key recovery` on macOS",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_find() -> Result<Option<String>> {
+    Err(Error::new(
+        "recovery key storage uses the macOS keychain. Run `az key recovery` on macOS",
+    ))
+}

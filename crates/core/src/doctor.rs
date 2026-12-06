@@ -1,0 +1,389 @@
+use crate::init::LINK_NAME;
+use crate::{Home, Project, git};
+use std::path::{Path, PathBuf};
+
+pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
+    let mut lines = vec![format!("home: {}", home.root.display())];
+    lines.push(repo_line("store", &home.root));
+    lines.push(repo_line("vault", &home.vault()));
+    lines.push(match Project::find(cwd) {
+        Ok(project) => {
+            let link = project.root.join(LINK_NAME);
+            let target = std::fs::read_link(&link).ok();
+            match target {
+                Some(t) if t == home.project(&project.name) => {
+                    format!(
+                        "project {}: ./{LINK_NAME} links to {}",
+                        project.name,
+                        t.display()
+                    )
+                }
+                Some(t) => format!(
+                    "project {}: ./{LINK_NAME} points elsewhere, to {}",
+                    project.name,
+                    t.display()
+                ),
+                None => format!(
+                    "project {}: no ./{LINK_NAME} link, run `az init`",
+                    project.name
+                ),
+            }
+        }
+        Err(e) => format!("project: {e}"),
+    });
+    if let Some(problem) = crate::docs::user_scope_problem(home) {
+        lines.push(format!("user docs: {problem}"));
+    }
+    match crate::docs::all_flat_docs(home) {
+        Ok(flat) => lines.extend(flat.iter().map(|p| crate::docs::flat_doc_line(p))),
+        Err(e) => lines.push(format!("flat docs: {e}")),
+    }
+    lines.extend(store_line(cwd));
+    lines.extend(root_link_lines(home, cwd));
+    lines.extend(rules_line(home, cwd));
+    lines.extend(crate::worktree_include::doctor_line(home, cwd));
+    lines.extend(global_rules_lines(home));
+    if let Ok(user_home) = crate::home::user_home() {
+        lines.extend(crate::skills::global_status(home, &user_home));
+    }
+    lines.extend(hook_lines());
+    lines.extend(agent_lines());
+    if let Ok(path) = crate::ignore::excludes_file() {
+        lines.push(format!("global ignore: {}", path.display()));
+    }
+    lines.extend(memory_lines(home, cwd));
+    lines.extend(dataset_lines(home, cwd));
+    lines.extend(local_line(home, cwd));
+    lines.extend(secret_name_lines(home, cwd));
+    lines
+}
+
+// No other machine holds a copy of this folder, so its size is worth a look.
+fn local_line(home: &Home, cwd: &Path) -> Option<String> {
+    use crate::home::LOCAL_FOLDER;
+    let project = Project::find(cwd).ok()?;
+    let dir = home.project(&project.name).join(LOCAL_FOLDER);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut pending = vec![dir];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                files += 1;
+                bytes += meta.len();
+            }
+        }
+    }
+    Some(format!(
+        "{LOCAL_FOLDER}: ./{LINK_NAME}/{LOCAL_FOLDER} holds {files} file(s), {bytes} bytes, on this machine only"
+    ))
+}
+
+fn store_line(cwd: &Path) -> Option<String> {
+    match Project::find(cwd).ok()?.store() {
+        Ok(crate::Store::Other(Some(value))) => {
+            Some(format!("store: {value:?}, a3t does not act in this repo"))
+        }
+        Ok(_) => None,
+        Err(e) => Some(format!("store: {e}")),
+    }
+}
+
+// A link at the root of a repo that leads out of the repo and out of the
+// store is often left over from another tool. A link that no longer resolves
+// counts too.
+fn root_link_lines(home: &Home, cwd: &Path) -> Vec<String> {
+    let Ok(project) = Project::find(cwd) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&project.root) else {
+        return Vec::new();
+    };
+    let bases: Vec<PathBuf> = [&project.root, &home.root]
+        .into_iter()
+        .flat_map(|base| {
+            [
+                base.clone(),
+                std::fs::canonicalize(base).unwrap_or_default(),
+            ]
+        })
+        .filter(|base| base.is_absolute())
+        .collect();
+    let mut links: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .filter_map(|e| {
+            let target = std::fs::read_link(e.path()).ok()?;
+            let resolved = std::fs::canonicalize(e.path())
+                .unwrap_or_else(|_| lexical(&project.root.join(&target)));
+            (!bases.iter().any(|base| resolved.starts_with(base)))
+                .then(|| (e.file_name().to_string_lossy().into_owned(), target))
+        })
+        .collect();
+    links.sort();
+    links
+        .into_iter()
+        .map(|(name, target)| {
+            format!(
+                "root link: ./{name} points outside the repo and the store, to {}",
+                target.display()
+            )
+        })
+        .collect()
+}
+
+// Resolves `.` and `..` in the path itself, for a link whose target is gone.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn rules_line(home: &Home, cwd: &Path) -> Option<String> {
+    use crate::rules::{FILE, store_file, target};
+    let project = Project::find(cwd).ok()?;
+    if !store_file(home, &project.name).is_file() {
+        return None;
+    }
+    let linked = std::fs::read_link(project.root.join(FILE)).is_ok_and(|t| t == target());
+    Some(if linked {
+        format!("rules: ./{FILE} links to the store")
+    } else {
+        format!("rules: the store holds {FILE}, but ./{FILE} is no link to it. Run `az init`")
+    })
+}
+
+// A store with no global rules file does not use the feature, so it gets no line.
+fn global_rules_lines(home: &Home) -> Vec<String> {
+    use crate::hooks_install::AGENTS;
+    use crate::rules::{SMALLEST_AGENT_LIMIT, global_linked, global_source};
+    let Ok(meta) = std::fs::metadata(global_source(home)) else {
+        return Vec::new();
+    };
+    let Ok(user_home) = crate::home::user_home() else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = AGENTS
+        .into_iter()
+        .map(|agent| {
+            let name = agent.name();
+            if global_linked(home, agent, &user_home) {
+                format!("{name} rules: linked to the store")
+            } else {
+                format!("{name} rules: not linked, run `az rules install {name}`")
+            }
+        })
+        .collect();
+    if meta.len() > SMALLEST_AGENT_LIMIT {
+        lines.push(format!(
+            "global rules: {} bytes, and one agent cuts the file at {SMALLEST_AGENT_LIMIT}",
+            meta.len()
+        ));
+    }
+    lines
+}
+
+fn hook_lines() -> Vec<String> {
+    use crate::hooks_install::{AGENTS, present};
+    let Ok(user_home) = crate::home::user_home() else {
+        return Vec::new();
+    };
+    AGENTS
+        .into_iter()
+        .map(|agent| {
+            let found = present(agent, &user_home);
+            if found.is_empty() {
+                format!(
+                    "{name} hooks: none, run `az hooks install {name}`",
+                    name = agent.name()
+                )
+            } else {
+                format!("{} hooks: {}", agent.name(), found.join(", "))
+            }
+        })
+        .collect()
+}
+
+// Names only: an agent variable can hold a session token.
+fn agent_lines() -> Vec<String> {
+    use crate::agent::{from_env, present};
+    let found = from_env();
+    let set = present(|name| std::env::var(name).ok());
+    let mut lines: Vec<String> = found
+        .warning
+        .iter()
+        .map(|w| format!("agent: {w}"))
+        .collect();
+    lines.push(match found.agent {
+        Some(agent) => format!(
+            "agent: {}, from {}. Set: {}",
+            agent.name,
+            agent.variable,
+            set.join(", ")
+        ),
+        None if set.is_empty() => "agent: none, no agent variable is set".to_string(),
+        None => format!("agent: none. Set: {}", set.join(", ")),
+    });
+    lines
+}
+
+// Only a machine with a vault can compare. The web server has none, so it
+// reports nothing here.
+fn secret_name_lines(home: &Home, cwd: &Path) -> Vec<String> {
+    use crate::secrets::key_list;
+    let Ok(project) = Project::find(cwd) else {
+        return Vec::new();
+    };
+    let has_vault = home.settings().is_ok_and(|s| s.remotes.vault.is_some());
+    if !has_vault || !home.vault().is_dir() {
+        return Vec::new();
+    }
+    let (vault, list) = match (
+        key_list::from_vault(home, &project.name),
+        key_list::read(home, &project.name),
+    ) {
+        (Ok(vault), Ok(list)) => (vault, list),
+        (Err(e), _) | (_, Err(e)) => return vec![format!("secret names: {e}")],
+    };
+    let mut lines = Vec::new();
+    let listed = &list.names;
+    if vault == *listed {
+        if !vault.is_empty() {
+            lines.push(format!(
+                "secret names: {} in the key list, as in the vault",
+                vault.len()
+            ));
+        }
+    } else {
+        let missing: Vec<&str> = vault
+            .iter()
+            .filter(|n| !listed.contains(n))
+            .map(String::as_str)
+            .collect();
+        let extra: Vec<&str> = listed
+            .iter()
+            .filter(|n| !vault.contains(n))
+            .map(String::as_str)
+            .collect();
+        let mut parts = Vec::new();
+        if !missing.is_empty() {
+            parts.push(format!("missing {}", missing.join(", ")));
+        }
+        if !extra.is_empty() {
+            parts.push(format!("extra {}", extra.join(", ")));
+        }
+        lines.push(format!(
+            "secret names: the key list differs from the vault ({}). `az sync` writes it again",
+            parts.join(" | ")
+        ));
+    }
+    if list.malformed > 0 {
+        let (count, verb) = match list.malformed {
+            1 => ("1 line".to_string(), "is not a secret name"),
+            n => (format!("{n} lines"), "are not secret names"),
+        };
+        lines.push(format!(
+            "secret names: {count} in the key list {verb}, so sync stops. Delete the file, then `az sync` writes it again"
+        ));
+    }
+    lines
+}
+
+fn dataset_lines(home: &Home, cwd: &Path) -> Vec<String> {
+    use crate::datasets::{KeepState, keep_state, list};
+    let (Ok(project), Ok(settings)) = (Project::find(cwd), home.settings()) else {
+        return Vec::new();
+    };
+    // Before az init there is no project folder, and doctor already says so.
+    if std::fs::symlink_metadata(home.project(&project.name))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Vec::new();
+    }
+    let listing = match list(home, &project.name) {
+        Ok(listing) => listing,
+        Err(e) => return vec![format!("datasets: {e}")],
+    };
+    let broken = listing
+        .unreadable
+        .iter()
+        .map(|n| format!("dataset {n}: unreadable, fix or remove its file in the store"));
+    listing
+        .datasets
+        .iter()
+        .filter_map(|d| match keep_state(d, &settings.machine) {
+            state @ (KeepState::Changed
+            | KeepState::Missing
+            | KeepState::Note
+            | KeepState::OtherForm) => Some(format!("dataset {}: {}", d.name, state.label())),
+            _ => None,
+        })
+        .chain(broken)
+        .collect()
+}
+
+fn memory_lines(home: &Home, cwd: &Path) -> Vec<String> {
+    use crate::memory::{Agent, LinkState, copy_registered, link_state, native, store_dir};
+    let Ok(machine) = home.settings().map(|s| s.machine) else {
+        return Vec::new();
+    };
+    let project = Project::find(cwd).ok();
+    let mut out = Vec::new();
+    for agent in [Agent::Claude, Agent::Codex, Agent::Grok] {
+        let checkout = project.as_ref().map(|p| p.root.as_path());
+        let name = project.as_ref().map(|p| p.name.as_str());
+        let (Ok(native), Ok(target)) = (
+            native(agent, checkout),
+            store_dir(home, agent, name, &machine),
+        ) else {
+            continue;
+        };
+        let state = if agent == Agent::Codex && copy_registered(home, agent) {
+            "linked, copied on every sync".to_string()
+        } else {
+            match link_state(&native, &target) {
+                LinkState::Linked => "linked".to_string(),
+                LinkState::LinkedElsewhere(t) => format!("links to {}", t.display()),
+                LinkState::RealFolder => {
+                    format!("not linked, run `az memory link {}`", agent.name())
+                }
+                LinkState::Missing => continue,
+            }
+        };
+        out.push(format!("{} memory: {state}", agent.name()));
+    }
+    out
+}
+
+fn repo_line(label: &str, repo: &Path) -> String {
+    if !repo.join(".git").exists() {
+        return format!("{label}: missing at {}", repo.display());
+    }
+    let origin = git::origin(repo).unwrap_or_else(|| "no origin".to_string());
+    let pending = git::run(repo, &["status", "--porcelain"])
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    format!(
+        "{label}: {} from {origin}, {pending} pending change(s)",
+        repo.display()
+    )
+}

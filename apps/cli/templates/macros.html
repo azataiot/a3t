@@ -1,0 +1,31 @@
+{% macro badge(b) %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endmacro %}
+
+{% macro row(r) %}
+<li{% if !r.reason_kind.is_empty() %} data-reason="{{ r.reason_kind }}"{% endif %}><a class="row" data-ui-key="doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}" href="{{ r.href }}">
+<span class="kind {{ r.kind.class }}" title="{{ r.kind.label }}" aria-hidden="true">{{ r.kind.letter }}</span>
+<span class="row-main">
+<span class="row-title">{{ r.title }}</span>
+<span class="row-meta">
+{%- if let Some(reason) = r.reason %}<span class="badge attn">{{ reason }}</span>{% else %}{% if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% endif %}
+{%- if r.linked %}<span class="badge linked">linked</span>{% endif %}
+{%- if let Some(d) = r.disposition %}<span class="badge disposition">{{ d }}</span>{% endif %}
+<span>{{ r.kind.label }}</span>
+{%- if let Some(ctx) = r.context %}<span class="dot-sep">{{ ctx }}</span>{% endif %}
+{%- if r.open > 0 && r.reason.is_none() %}<span class="dot-sep">{{ r.open }} open</span>{% endif %}
+</span>
+</span>
+<span class="row-side"><time title="{{ r.when.full }}">{{ r.when.short }}</time><span class="chev" aria-hidden="true"></span></span>
+</a></li>
+{% endmacro %}
+
+{% macro unread(list, what) %}
+{% if !list.is_empty() %}<div class="alert" role="alert"><p>Some files could not be read, so {{ what }} may be incomplete:</p><ul>{% for u in list %}<li>{{ u }}</li>{% endfor %}</ul></div>{% endif %}
+{% endmacro %}
+
+{% macro empty(text, command) %}
+<div class="empty"><p>{{ text }}</p>{% if !command.is_empty() %}<code>{{ command }}</code>{% endif %}</div>
+{% endmacro %}
+
+{% macro who(p, when) %}
+<div class="who"><span class="av{% if p.agent %} agent{% endif %}" aria-hidden="true">{{ p.initials }}</span><b>{{ p.name }}</b>{% if let Some(w) = when %}<time class="when" title="{{ w.full }}">{{ w.short }}</time>{% endif %}</div>
+{% endmacro %}

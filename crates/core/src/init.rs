@@ -1,0 +1,56 @@
+use crate::home::{LOCAL_FOLDER, PROJECT_FOLDERS};
+use crate::{Error, Home, Project, Result, git};
+use std::path::{Path, PathBuf};
+
+pub const LINK_NAME: &str = "a3t";
+
+pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
+    home.settings()?;
+    if !home.root.join(".git").exists() {
+        return Err(Error::new(format!(
+            "{} has no store clone: run `az setup` again",
+            home.root.display()
+        )));
+    }
+    let projects = home.projects();
+    let dir = home.project(&project.name);
+    for path in [&projects, &dir] {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Error::new(format!(
+                "{} is a symlink: a3t keeps project data inside {}",
+                path.display(),
+                home.root.display()
+            )));
+        }
+    }
+    for folder in PROJECT_FOLDERS.into_iter().chain([LOCAL_FOLDER]) {
+        std::fs::create_dir_all(dir.join(folder))?;
+    }
+    let link = project.root.join(LINK_NAME);
+    match std::fs::symlink_metadata(&link) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(&link)?,
+        Ok(_) => {
+            return Err(Error::new(format!(
+                "{} exists and is not a link: move it away first",
+                link.display()
+            )));
+        }
+        Err(_) => {}
+    }
+    std::os::unix::fs::symlink(&dir, &link)?;
+    ignore_link(&project.root, LINK_NAME)?;
+    Ok(dir)
+}
+
+// The global `/a3t` rule covers a link at a repo's root. Any other link, and
+// a project whose az.toml sits in a subfolder, gets its exact path in the
+// repo's own exclude file.
+pub(crate) fn ignore_link(project_root: &Path, name: &str) -> Result<()> {
+    if git::succeeds(project_root, &["check-ignore", "-q", name]) {
+        return Ok(());
+    }
+    if git::run(project_root, &["rev-parse", "--show-toplevel"]).is_err() {
+        return Ok(());
+    }
+    crate::ignore::add_repo_exclude(project_root, name)
+}

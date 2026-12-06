@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<div class="head">
+<h1>Inbox</h1>
+<p class="sub">{% if needs.is_empty() && !unread.is_empty() %}Some docs could not be read.{% else if needs.is_empty() %}Nothing waits on you.{% else %}<b>{{ needs.len() }}</b> {% if needs.len() == 1 %}doc waits{% else %}docs wait{% endif %} on you.{% endif %} {{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}.</p>
+</div>
+
+<form class="find-field" action="/search" role="search">
+<input type="search" name="q" placeholder="Search docs" aria-label="Search docs" autocomplete="off" data-find>
+<kbd aria-hidden="true">⌘K</kbd>
+</form>
+
+{% call m::unread(unread, "this list") %}{% endcall %}
+{% if empty_store %}
+<section>
+{% call m::empty("No docs yet. Link a repo to the store and write a doc in its a3t folder.", "az init") %}{% endcall %}
+</section>
+{% else %}
+
+<section aria-labelledby="needs">
+<div class="sec">
+<h2 id="needs">Needs you</h2>{% if !needs.is_empty() %}<span class="count hot">{{ needs.len() }}</span>{% endif %}
+{% if needs_filters %}
+<div class="needs-tabs" role="tablist" aria-label="Filter needs you">
+<button type="button" class="needs-tab on" data-needs-filter="all" aria-selected="true">All</button>
+<button type="button" class="needs-tab" data-needs-filter="approval" aria-selected="false">Awaiting approval</button>
+<button type="button" class="needs-tab" data-needs-filter="agent" aria-selected="false">Agent replied</button>
+</div>
+{% endif %}
+</div>
+{% if needs.is_empty() && unread.is_empty() %}
+<div class="calm"><span aria-hidden="true">✓</span> You are all caught up. Plans that await approval and agent replies show here.</div>
+{% else if needs.is_empty() %}
+<p class="calm">Nothing found in the docs that could be read.</p>
+{% else %}
+<ul class="list" id="needs-list">{% for r in needs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+{% if !recent.is_empty() %}
+<section aria-labelledby="recent">
+<div class="sec"><h2 id="recent">Recent</h2></div>
+<ul class="list">{% for r in recent %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+
+<section aria-labelledby="projects">
+<div class="sec"><h2 id="projects">Projects</h2><span class="count">{{ projects.len() }}</span></div>
+{% if projects.is_empty() %}
+{% call m::empty("No projects yet. Run this in a repo that names its project in az.toml.", "az init") %}{% endcall %}
+{% else %}
+<div class="projects">
+{% for p in projects %}
+<a class="card" href="/p/{{ p.name }}" data-ui-key="project-card" data-ui-item="{{ p.name }}" data-ui-label="{{ p.name }}">
+<div class="card-title">{{ p.name }}</div>
+<div class="card-meta">{{ p.docs }} {% if p.docs == 1 %}doc{% else %}docs{% endif %}{% if p.open > 0 %} · <span class="hot">{{ p.open }} open</span>{% endif %}{% if let Some(w) = p.when %} · <time title="{{ w.full }}">{{ w.short }}</time>{% endif %}</div>
+</a>
+{% endfor %}
+</div>
+{% endif %}
+</section>
+
+<section aria-labelledby="yours">
+<div class="sec"><h2 id="yours">Your docs</h2>{% if !user_docs.is_empty() %}<span class="count">{{ user_docs.len() }}</span>{% endif %}</div>
+{% if user_docs.is_empty() %}
+{% call m::empty("Docs that span projects, such as handoffs, live here.", "az path --user") %}{% endcall %}
+{% else %}
+<ul class="list">{% for r in user_docs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if needs_filters %}
+<script>
+(function () {
+  var list = document.getElementById("needs-list");
+  if (!list) return;
+  document.querySelectorAll("[data-needs-filter]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var mode = btn.dataset.needsFilter;
+      document.querySelectorAll("[data-needs-filter]").forEach(function (b) {
+        var on = b === btn;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-selected", String(on));
+      });
+      list.querySelectorAll("li").forEach(function (li) {
+        li.hidden = mode !== "all" && li.dataset.reason !== mode;
+      });
+    });
+  });
+}());
+</script>
+{% endif %}
+{% endblock %}
