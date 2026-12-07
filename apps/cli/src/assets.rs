@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::io::Write;
 use std::sync::LazyLock;
 
@@ -13,20 +14,25 @@ const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 pub(crate) struct StaticAsset {
     pub href: String,
     content_type: &'static str,
-    raw: &'static [u8],
+    raw: Cow<'static, [u8]>,
     gzip: Vec<u8>,
 }
 
 impl StaticAsset {
-    fn new(name: &str, ext: &str, content_type: &'static str, raw: &'static str) -> Self {
-        let digest = Sha256::digest(raw.as_bytes());
+    fn from_bytes(
+        name: &str,
+        ext: &str,
+        content_type: &'static str,
+        raw: Cow<'static, [u8]>,
+    ) -> Self {
+        let digest = Sha256::digest(&*raw);
         let mut hash = String::with_capacity(12);
         for byte in &digest[..6] {
             use std::fmt::Write as _;
             let _ = write!(&mut hash, "{byte:02x}");
         }
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        let gzip = if encoder.write_all(raw.as_bytes()).is_ok() {
+        let gzip = if encoder.write_all(&raw).is_ok() {
             encoder.finish().unwrap_or_default()
         } else {
             Vec::new()
@@ -34,9 +40,44 @@ impl StaticAsset {
         Self {
             href: format!("/assets/{name}-{hash}.{ext}"),
             content_type,
-            raw: raw.as_bytes(),
+            raw,
             gzip,
         }
+    }
+
+    fn new(name: &str, ext: &str, content_type: &'static str, raw: &'static str) -> Self {
+        Self::from_bytes(name, ext, content_type, Cow::Borrowed(raw.as_bytes()))
+    }
+
+    // Rewrites relative ES module import specifiers to their content-hashed
+    // `/assets/...` URLs before hashing and gzipping, so any change in a child
+    // module busts the hash of every importer without inline import maps.
+    fn js_module(name: &str, source: &'static str, imports: &[(&str, &StaticAsset)]) -> Self {
+        if imports.is_empty() {
+            return Self::new(name, "js", JS_TYPE, source);
+        }
+        let mut matched = vec![false; imports.len()];
+        let mut rewritten = String::with_capacity(source.len());
+        for line in source.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("import ") || trimmed.starts_with("export ") {
+                let mut updated = line.to_string();
+                for (i, (spec, target)) in imports.iter().enumerate() {
+                    let from = format!("from \"{spec}\"");
+                    if updated.contains(&from) {
+                        matched[i] = true;
+                        updated = updated.replace(&from, &format!("from \"{}\"", target.href));
+                    }
+                }
+                rewritten.push_str(&updated);
+            } else {
+                rewritten.push_str(line);
+            }
+        }
+        for (ok, (spec, _)) in matched.into_iter().zip(imports) {
+            assert!(ok, "missing import {spec:?} in static JS module {name}");
+        }
+        Self::from_bytes(name, "js", JS_TYPE, Cow::Owned(rewritten.into_bytes()))
     }
 
     pub(crate) fn serve(&'static self, headers: &HeaderMap) -> Response {
@@ -60,7 +101,7 @@ impl StaticAsset {
                     (header::CACHE_CONTROL, IMMUTABLE),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 ],
-                self.raw,
+                self.raw.as_ref(),
             )
                 .into_response()
         }
@@ -131,12 +172,91 @@ pub(crate) static INSPECTOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) static DOC_JS: LazyLock<StaticAsset> =
-    LazyLock::new(|| StaticAsset::new("doc", "js", JS_TYPE, include_str!("../templates/doc.js")));
+static DOC_SHARED_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "doc-shared",
+        include_str!("../templates/doc/shared.js"),
+        &[],
+    )
+});
+
+static DOC_ZOOM_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module("doc-zoom", include_str!("../templates/doc/zoom.js"), &[])
+});
+
+static DOC_DIFF_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module("doc-diff", include_str!("../templates/doc/diff.js"), &[])
+});
+
+static DOC_ANCHORS_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "doc-anchors",
+        include_str!("../templates/doc/anchors.js"),
+        &[("./shared.js", &DOC_SHARED_JS)],
+    )
+});
+
+static DOC_TOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "doc-toc",
+        include_str!("../templates/doc/toc.js"),
+        &[("./shared.js", &DOC_SHARED_JS)],
+    )
+});
+
+static DOC_QUESTIONS_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "doc-questions",
+        include_str!("../templates/doc/questions.js"),
+        &[("./shared.js", &DOC_SHARED_JS)],
+    )
+});
+
+static DOC_COMMENTS_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "doc-comments",
+        include_str!("../templates/doc/comments.js"),
+        &[("./shared.js", &DOC_SHARED_JS)],
+    )
+});
+
+pub(crate) static DOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "doc",
+        include_str!("../templates/doc.js"),
+        &[
+            ("./doc/anchors.js", &DOC_ANCHORS_JS),
+            ("./doc/comments.js", &DOC_COMMENTS_JS),
+            ("./doc/diff.js", &DOC_DIFF_JS),
+            ("./doc/questions.js", &DOC_QUESTIONS_JS),
+            ("./doc/shared.js", &DOC_SHARED_JS),
+            ("./doc/toc.js", &DOC_TOC_JS),
+            ("./doc/zoom.js", &DOC_ZOOM_JS),
+        ],
+    )
+});
+
+pub(crate) fn all() -> [&'static StaticAsset; 12] {
+    [
+        &STYLE,
+        &BASE_JS,
+        &UI_FEEDBACK_JS,
+        &INSPECTOR_JS,
+        &DOC_SHARED_JS,
+        &DOC_ZOOM_JS,
+        &DOC_DIFF_JS,
+        &DOC_ANCHORS_JS,
+        &DOC_TOC_JS,
+        &DOC_QUESTIONS_JS,
+        &DOC_COMMENTS_JS,
+        &DOC_JS,
+    ]
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn accepts_gzip_respects_q_values_and_repeated_headers() {
@@ -169,16 +289,46 @@ mod tests {
 
     #[test]
     fn static_assets_have_distinct_content_hashed_urls() {
-        for asset in [
-            &*STYLE,
-            &*BASE_JS,
-            &*UI_FEEDBACK_JS,
-            &*INSPECTOR_JS,
-            &*DOC_JS,
-        ] {
+        let assets = all();
+        let mut hrefs = BTreeSet::new();
+        for asset in assets {
             assert!(asset.href.starts_with("/assets/"), "{}", asset.href);
+            assert!(
+                hrefs.insert(asset.href.as_str()),
+                "duplicate {}",
+                asset.href
+            );
             assert!(!asset.raw.is_empty(), "{}", asset.href);
             assert!(!asset.gzip.is_empty(), "{}", asset.href);
+        }
+
+        for asset in assets {
+            if asset.content_type != JS_TYPE {
+                continue;
+            }
+            let text = std::str::from_utf8(&asset.raw).unwrap();
+            for line in text.lines() {
+                let trimmed = line.trim_start();
+                if !trimmed.starts_with("import ") && !trimmed.starts_with("export ") {
+                    continue;
+                }
+                for bad in ["\"./", "'./", "\"../", "'../"] {
+                    assert!(
+                        !trimmed.contains(bad),
+                        "unrewritten relative import in {}: {trimmed}",
+                        asset.href
+                    );
+                }
+                let Some((_, rest)) = trimmed.split_once("from \"") else {
+                    continue;
+                };
+                let target = rest.split('"').next().unwrap_or("");
+                assert!(
+                    hrefs.contains(target),
+                    "unknown import target {target:?} in {}",
+                    asset.href
+                );
+            }
         }
     }
 }
