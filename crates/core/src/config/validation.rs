@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use super::diagnostics;
 use crate::{Error, Project, Result};
 use serde_json::Value;

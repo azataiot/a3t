@@ -1,8 +1,9 @@
+use super::json_value;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde_json::Value;
 
-const README: &str = include_str!("../../../docs/specs/az-toml/README.md");
-const SCHEMA: &str = include_str!("../../../docs/specs/az-toml/format-1.schema.json");
+const README: &str = include_str!("../../../../../docs/specs/az-toml/README.md");
+const SCHEMA: &str = include_str!("../../../../../docs/specs/az-toml/format-1.schema.json");
 
 #[test]
 fn documented_toml_examples_match_the_format_one_schema() {
@@ -23,7 +24,7 @@ fn documented_toml_examples_match_the_format_one_schema() {
                 }
             }
             let example: toml::Table = toml::from_str(&source).unwrap();
-            let instance = serde_json::to_value(example).unwrap();
+            let instance = json_value(toml::Value::Table(example));
             validator.validate(&instance).unwrap();
             count += 1;
         }
