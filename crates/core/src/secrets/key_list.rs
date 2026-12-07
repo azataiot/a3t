@@ -1,8 +1,6 @@
 use super::store::{self, Kind, Layer};
 use crate::{Error, Home, Result, git};
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 // The store keeps each project's secret names, never a value, so a machine
@@ -144,13 +142,7 @@ fn write(home: &Home, project: &str, names: &[String]) -> Result<bool> {
         Some(text) => {
             std::fs::create_dir_all(home.project(project))?;
             plain_text(home, project)?;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&path)?
-                .write_all(text.as_bytes())?;
+            crate::fs_util::write_atomic(&path, text.as_bytes(), None, true)?;
         }
     }
     Ok(true)

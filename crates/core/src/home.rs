@@ -241,7 +241,7 @@ impl Home {
             return Ok(None);
         }
         let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
-        std::fs::write(&path, text)?;
+        crate::fs_util::write_atomic(&path, text.as_bytes(), None, true)?;
         Ok(table
             .get("machine")
             .and_then(|m| m.as_str())

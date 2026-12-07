@@ -385,16 +385,26 @@ fn project_crumb(project: &str) -> Crumb {
     Crumb::link(project, format!("/p/{project}"))
 }
 
+const QUERY_VALUE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.');
+
 // Only letters, digits and `-_.` pass into a link's query as they are.
 fn query_value(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
+    percent_encoding::utf8_percent_encode(value, QUERY_VALUE_SET).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_encoders_preserve_exact_unreserved_sets() {
+        assert_eq!(query_value("a-b_c.1~ /?&é"), "a-b_c.1%7E%20%2F%3F%26%C3%A9");
+        assert_eq!(
+            docs::href_path("dir/a-b_c.1~ #?é"),
+            "dir/a-b_c.1~%20%23%3F%C3%A9"
+        );
+    }
 }

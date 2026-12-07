@@ -52,11 +52,7 @@ pub(crate) fn stage(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<Stag
         },
     };
     let target_mode = mode.or_else(|| copied.map(|(m, _)| m));
-    let leaf = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".to_string());
-    let tmp = path.with_file_name(format!(".{leaf}.a3t-{}", unique_tag()));
+    let tmp = path.with_file_name(format!(".a3t-pending-{}", unique_tag()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     if copied.is_some() {
@@ -195,7 +191,17 @@ mod tests {
         std::fs::write(&file, b"before").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        write_atomic(&file, b"after", None, true).unwrap();
+        let staged = super::stage(&file, b"after", None).unwrap();
+        assert!(
+            staged
+                .tmp
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".a3t-pending-")),
+            "staged temp file must match STORE_IGNORES: {}",
+            staged.tmp.display()
+        );
+        staged.publish().unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "existing mode must be preserved");
         assert_eq!(std::fs::read(&file).unwrap(), b"after");

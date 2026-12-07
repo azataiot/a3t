@@ -38,16 +38,11 @@ pub fn global_source(home: &Home) -> PathBuf {
 
 // Claude reads no AGENTS.md at the user level, so its link keeps its own name.
 pub fn global_target(agent: Agent, user_home: &Path) -> PathBuf {
+    let dir = agent.config_dir(user_home);
     match agent {
-        Agent::Claude => return crate::home::claude_home(user_home).join("CLAUDE.md"),
-        Agent::Codex => return crate::home::codex_home(user_home).join("AGENTS.md"),
-        Agent::Agy | Agent::Grok => {}
+        Agent::Claude => dir.join("CLAUDE.md"),
+        Agent::Codex | Agent::Agy | Agent::Grok => dir.join(FILE),
     }
-    user_home.join(match agent {
-        Agent::Claude | Agent::Codex => unreachable!("handled above"),
-        Agent::Agy => ".gemini/AGENTS.md",
-        Agent::Grok => ".grok/AGENTS.md",
-    })
 }
 
 pub fn global_linked(home: &Home, agent: Agent, user_home: &Path) -> bool {

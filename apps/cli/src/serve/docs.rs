@@ -513,17 +513,17 @@ fn doc_file(app: &App, scope: Scope, name: &str, asset: &str) -> Response {
     response
 }
 
+const HREF_PATH_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'/');
+
 // A file name can hold a space, `#` or `?`, so each byte outside the
 // unreserved set is escaped. The slashes between folders stay.
 pub(super) fn href_path(rel: &str) -> String {
-    rel.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+    percent_encoding::utf8_percent_encode(rel, HREF_PATH_SET).to_string()
 }
 
 struct RevisionLink {
@@ -1349,36 +1349,6 @@ pub(super) async fn user_answer_question(
     blocking(move || handle_question(&app, Scope::User, &name, &headers, &body, &back)).await
 }
 
-fn decode_form_component(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                if let (Some(h), Some(l)) = (hi, lo) {
-                    out.push(((h << 4) | l) as u8);
-                    i += 3;
-                } else {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn handle_question(
     app: &Arc<App>,
     scope: Scope,
@@ -1402,15 +1372,9 @@ fn handle_question(
     let mut custom_selected = false;
     let mut custom_text = String::new();
     let mut note = String::new();
-    for pair in body.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let k = decode_form_component(k);
-        let v = decode_form_component(v);
-        match k.as_str() {
-            "question" => question = v,
+    for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+        match k.as_ref() {
+            "question" => question = v.into_owned(),
             "choices" if v.is_empty() => {
                 if custom_selected {
                     return app.fail(
@@ -1420,9 +1384,9 @@ fn handle_question(
                 }
                 custom_selected = true;
             }
-            "choices" => choices.push(v),
-            "custom_choice" => custom_text = v,
-            "note" => note = v,
+            "choices" => choices.push(v.into_owned()),
+            "custom_choice" => custom_text = v.into_owned(),
+            "note" => note = v.into_owned(),
             _ => {}
         }
     }
@@ -1497,14 +1461,10 @@ fn handle_question(
 
 fn parse_send_form(body: &str) -> SendForm {
     let mut form = SendForm::default();
-    for pair in body.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        match decode_form_component(k).as_str() {
-            "verdict" => form.verdict = decode_form_component(v),
-            "note" => form.note = decode_form_component(v),
+    for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+        match k.as_ref() {
+            "verdict" => form.verdict = v.into_owned(),
+            "note" => form.note = v.into_owned(),
             _ => {}
         }
     }

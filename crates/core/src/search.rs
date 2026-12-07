@@ -161,6 +161,42 @@ fn db_error(e: rusqlite::Error) -> Error {
     Error::new(format!("search index: {e}"))
 }
 
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+// `PRAGMA journal_mode = WAL` upgrades a shared lock to exclusive outside a
+// transaction, so concurrent cold opens can hit immediate SQLITE_BUSY without
+// invoking `busy_timeout`. Retry until the mode settles.
+fn enable_wal(db: &Connection) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => break,
+            Ok(_) => {}
+            Err(e) if is_busy(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+                continue;
+            }
+            Err(e) => return Err(db_error(e)),
+        }
+        match db.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(_) => break,
+            Err(e) if is_busy(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => return Err(db_error(e)),
+        }
+    }
+    db.execute_batch("PRAGMA synchronous = NORMAL;")
+        .map_err(db_error)
+}
+
 // Every write takes the write lock when it begins. A read that turns into a
 // write later fails at once when another search holds the lock, and the
 // busy timeout does not cover that case. A symlink in place of the index
@@ -171,9 +207,8 @@ fn open(home: &Home) -> Result<Connection> {
     let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let path = std::fs::canonicalize(&home.root)?.join(INDEX);
     let mut db = Connection::open_with_flags(path, flags).map_err(db_error)?;
-    db.busy_timeout(Duration::from_secs(5)).map_err(db_error)?;
-    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-        .map_err(db_error)?;
+    db.busy_timeout(Duration::from_secs(15)).map_err(db_error)?;
+    enable_wal(&db)?;
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(db_error)?;
@@ -466,6 +501,35 @@ mod tests {
             1
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_cold_opens_enable_wal_without_busy_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-cold-wal-{}",
+            crate::fs_util::unique_tag()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let home = Home { root: root.clone() };
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let db = open(&home).unwrap();
+                        let mode: String = db
+                            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                            .unwrap();
+                        assert_eq!(mode.to_ascii_lowercase(), "wal");
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        });
         let _ = std::fs::remove_dir_all(&root);
     }
 }

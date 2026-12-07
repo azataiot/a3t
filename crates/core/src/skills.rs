@@ -153,15 +153,13 @@ pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
 // ~/.agents/skills, so one link there reaches the three of them.
 pub fn global_dir(agent: Agent, user_home: &Path) -> PathBuf {
     match agent {
-        Agent::Claude => crate::home::claude_home(user_home).join("skills"),
+        Agent::Claude => agent.config_dir(user_home).join("skills"),
         Agent::Codex | Agent::Agy | Agent::Grok => user_home.join(".agents/skills"),
     }
 }
 
 fn installed(agent: Agent, user_home: &Path) -> bool {
-    crate::rules::global_target(agent, user_home)
-        .parent()
-        .is_some_and(Path::is_dir)
+    agent.config_dir(user_home).is_dir()
 }
 
 fn hub(home: &Home) -> PathBuf {

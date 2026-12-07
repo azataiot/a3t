@@ -99,7 +99,7 @@ fn files(agent: Agent, user_home: &Path) -> Vec<PathBuf> {
     match agent {
         Agent::Claude => vec![agent.file(user_home)],
         Agent::Codex => {
-            let codex = crate::home::codex_home(user_home);
+            let codex = agent.config_dir(user_home);
             vec![codex.join("config.toml"), codex.join("rules/a3t.rules")]
         }
         Agent::Agy | Agent::Grok => Vec::new(),
