@@ -60,7 +60,7 @@ impl StaticAsset {
         let mut rewritten = String::with_capacity(source.len());
         for line in source.split_inclusive('\n') {
             let trimmed = line.trim_start();
-            if trimmed.starts_with("import ") || trimmed.starts_with("export ") {
+            if is_import_line(trimmed) {
                 let mut updated = line.to_string();
                 for (i, (spec, target)) in imports.iter().enumerate() {
                     let from = format!("from \"{spec}\"");
@@ -106,6 +106,15 @@ impl StaticAsset {
                 .into_response()
         }
     }
+}
+
+fn is_import_line(trimmed: &str) -> bool {
+    trimmed.starts_with("import ")
+        || trimmed.starts_with("import{")
+        || trimmed.starts_with("export ")
+        || trimmed.starts_with("export{")
+        || trimmed.starts_with("} from ")
+        || trimmed.starts_with("}from ")
 }
 
 pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
@@ -307,9 +316,16 @@ mod tests {
                 continue;
             }
             let text = std::str::from_utf8(&asset.raw).unwrap();
+            for bad in ["import(\"./", "import('./", "import(\"../", "import('../"] {
+                assert!(
+                    !text.contains(bad),
+                    "unrewritten relative dynamic import in {}",
+                    asset.href
+                );
+            }
             for line in text.lines() {
                 let trimmed = line.trim_start();
-                if !trimmed.starts_with("import ") && !trimmed.starts_with("export ") {
+                if !is_import_line(trimmed) {
                     continue;
                 }
                 for bad in ["\"./", "'./", "\"../", "'../"] {
@@ -330,5 +346,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn js_module_rewrites_multiline_imports_without_touching_comments() {
+        let child = StaticAsset::js_module("child", "export var x = 1;\n", &[]);
+        let parent = StaticAsset::js_module(
+            "parent",
+            "// from \"./child.js\"\nimport {\n  x,\n} from \"./child.js\";\n",
+            &[("./child.js", &child)],
+        );
+        let text = std::str::from_utf8(&parent.raw).unwrap();
+        assert!(text.contains("// from \"./child.js\"\n"), "{text}");
+        assert!(
+            text.contains(&format!("}} from \"{}\";\n", child.href)),
+            "{text}"
+        );
     }
 }
