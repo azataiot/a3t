@@ -121,7 +121,7 @@ enum Command {
     },
     /// Link this repo to its project folder as ./a3t
     Init,
-    /// Read project settings from az.toml
+    /// Read or validate project settings from az.toml
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -235,6 +235,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ConfigAction {
+    /// Validate the nearest az.toml or a specific file
+    Check {
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Print the bundled az.toml JSON Schema
+    Schema,
     /// Print a [workflow] value with its default applied
     Get { key: String },
 }
@@ -263,6 +270,20 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
     }
     if let Command::Update { tag, check } = &cli.command {
         return Ok(update::update(tag.as_deref(), *check)?.into());
+    }
+    if let Command::Config { action } = cli.command {
+        let lines = match action {
+            ConfigAction::Check { file } => {
+                let path = config::check(&std::env::current_dir()?, file.as_deref())?;
+                vec![path.display().to_string()]
+            }
+            ConfigAction::Schema => vec![config::SCHEMA.trim_end_matches('\n').to_string()],
+            ConfigAction::Get { key } => {
+                let project = Project::find(&std::env::current_dir()?)?;
+                vec![config::get(&project, &key)?]
+            }
+        };
+        return Ok(lines.into());
     }
     let home = Home::locate()?;
     let cwd = std::env::current_dir()?;
@@ -329,12 +350,6 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
             }
             lines
         }
-        Command::Config {
-            action: ConfigAction::Get { key },
-        } => {
-            let project = Project::find(&cwd)?;
-            vec![config::get(&project, &key)?]
-        }
         Command::Path { user: true } => vec![home.user().display().to_string()],
         Command::Path { user: false } => {
             let project = Project::find(&cwd)?;
@@ -373,7 +388,7 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
         Command::Doctor => doctor::doctor(&home, &cwd),
         Command::Key { action } => return secrets_cmd::key(&home, action),
         Command::Secrets { action } => return secrets_cmd::secrets(&home, &cwd, action),
-        Command::Guard | Command::Hook { .. } | Command::Update { .. } => {
+        Command::Guard | Command::Hook { .. } | Command::Update { .. } | Command::Config { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,

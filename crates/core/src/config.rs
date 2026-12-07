@@ -1,3 +1,8 @@
+mod diagnostics;
+mod validation;
+
+pub use validation::{SCHEMA, check};
+
 use crate::{Error, Project, Result};
 use toml::Value;
 

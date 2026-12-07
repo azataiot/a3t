@@ -30,6 +30,8 @@ lint = "just lint"
 | `test`, `lint`, `check` | empty |
 | `excalidraw` | the project name |
 
+Run `az config check` to validate the nearest project file offline. Use `az config check --file PATH` to check a specific file. Export the schema with `az config schema`. [Configuration format](specs/az-toml/README.md)
+
 ### Settings files
 
 | File | What it holds | Written by |
