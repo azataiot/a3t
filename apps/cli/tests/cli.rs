@@ -100,19 +100,17 @@ fn config_get_applies_the_defaults() {
     let bare = s.repo("bare", "[project]\nname = \"solo\"\n");
     let pr = s.repo(
         "pr",
-        "[project]\nname = \"big\"\n\n[workflow]\nbranch = \"pr\"\nmerge = \"squash\"\nreview = [\"codex\", \"grok\"]\nworktree = true\ntest = \"just test\"\nexcalidraw = \"board\"\n",
+        "[project]\nname = \"big\"\n\n[workflow]\nbranch = \"pr\"\nmerge = \"squash\"\nworktree = true\ntest = \"just test\"\nexcalidraw = \"board\"\n",
     );
     let cases = [
         (&bare, "branch", "direct"),
         (&bare, "base", "main"),
         (&bare, "merge", "squash"),
         (&bare, "release", "none"),
-        (&bare, "review", ""),
         (&bare, "worktree", "false"),
         (&bare, "test", ""),
         (&bare, "excalidraw", "solo"),
         (&pr, "branch", "pr"),
-        (&pr, "review", "codex,grok"),
         (&pr, "worktree", "true"),
         (&pr, "test", "just test"),
         (&pr, "excalidraw", "board"),

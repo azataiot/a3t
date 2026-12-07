@@ -1,12 +1,16 @@
+mod diagnostics;
+mod validation;
+
+pub use validation::{SCHEMA, check};
+
 use crate::{Error, Project, Result};
 use toml::Value;
 
-pub const WORKFLOW_KEYS: [&str; 10] = [
+pub const WORKFLOW_KEYS: [&str; 9] = [
     "branch",
     "base",
     "merge",
     "release",
-    "review",
     "worktree",
     "test",
     "lint",
@@ -32,7 +36,6 @@ pub fn get(project: &Project, key: &str) -> Result<String> {
         "merge" => Ok(or("squash")),
         "release" => Ok(or("none")),
         "worktree" => Ok(or("false")),
-        "review" => Ok(raw.map(list_text).unwrap_or_default()),
         "test" | "lint" | "check" => Ok(scalar()),
         "excalidraw" => Ok(or(&project.name)),
         _ => Err(Error::new(format!("unknown key: {key}"))),
@@ -43,17 +46,5 @@ fn scalar_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         other => other.to_string(),
-    }
-}
-
-fn list_text(value: &Value) -> String {
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::String(s) => s.clone(),
-        _ => String::new(),
     }
 }

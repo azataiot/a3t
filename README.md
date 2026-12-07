@@ -4,6 +4,10 @@
 
 a3t is a command line tool. Its command is `az`. It keeps agent data in a git repository that you own, outside your projects, and syncs it between machines.
 
+## Beta status
+
+a3t is in beta and under active development. Before 1.0, configuration formats, specifications, and APIs may change between releases. We may remove obsolete behavior, so upgrades can require changes to your configuration or integrations.
+
 ## Why
 
 You run coding agents in many repos and on more than one machine. Then these problems start:

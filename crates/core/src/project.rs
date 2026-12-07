@@ -29,12 +29,16 @@ impl Project {
     }
 
     pub fn find_optional(start: &Path) -> Result<Option<Project>> {
+        Self::find_file(start)
+            .map(|path| Self::load(&path))
+            .transpose()
+    }
+
+    pub(crate) fn find_file(start: &Path) -> Option<PathBuf> {
         start
             .ancestors()
             .map(|dir| dir.join("az.toml"))
             .find(|candidate| candidate.is_file())
-            .map(|toml_path| Project::load(&toml_path))
-            .transpose()
     }
 
     pub fn store(&self) -> Result<Store> {

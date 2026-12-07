@@ -10,6 +10,7 @@
 | `az doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
 | `az path [--user]` | Print the folder of this project, or the folder for docs that span projects |
 | `az config get <key>` | Print a `[workflow]` value from `az.toml`, with its default |
+| `az config check [--file PATH]`, `az config schema` | Validate project settings or print the bundled schema |
 | `az url <doc>` | Print the web address of a doc |
 | `az search <words>` | Search the docs of all projects and of the user scope |
 | `az comments <doc>` | Read the comments on a doc, or answer one with `reply` |
