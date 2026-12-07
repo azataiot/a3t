@@ -176,7 +176,12 @@ pub fn set(
         Payload::File { .. } => "file",
     };
     let file = format!("{}-{}.{kind}.age", next_stamp(&item)?, machine_tag(machine));
-    std::fs::write(item.join(&file), crypto::seal(&recipients, payload)?)?;
+    crate::fs_util::write_atomic(
+        &item.join(&file),
+        &crypto::seal(&recipients, payload)?,
+        None,
+        true,
+    )?;
     let _ = std::fs::remove_file(item.join(PIN));
     Ok(format!("{name} set in {} as {file}", layer.label()))
 }
@@ -185,13 +190,15 @@ pub fn delete(home: &Home, layer: &Layer, name: &str, machine: &str) -> Result<S
     check_name(name)?;
     let item = layer.dir(home).join(name);
     std::fs::create_dir_all(&item)?;
-    std::fs::write(
-        item.join(format!(
+    crate::fs_util::write_atomic(
+        &item.join(format!(
             "{}-{}.deleted",
             next_stamp(&item)?,
             machine_tag(machine)
         )),
         b"",
+        None,
+        true,
     )?;
     let _ = std::fs::remove_file(item.join(PIN));
     Ok(format!("{name} deleted in {}", layer.label()))
@@ -228,7 +235,12 @@ pub fn pin(home: &Home, layer: &Layer, name: &str, version: &str) -> Result<Stri
             layer.label()
         ))),
         Some(v) if v.kind != Kind::Deleted => {
-            std::fs::write(item.join(PIN), format!("{}\n", v.file))?;
+            crate::fs_util::write_atomic(
+                &item.join(PIN),
+                format!("{}\n", v.file).as_bytes(),
+                None,
+                true,
+            )?;
             Ok(format!("{name} in {} now uses {}", layer.label(), v.file))
         }
         _ => Err(Error::new(format!(

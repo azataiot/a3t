@@ -39,17 +39,24 @@ impl Agent {
         }
     }
 
-    pub fn file(self, user_home: &Path) -> PathBuf {
+    /// The agent's top-level config folder on this machine.
+    pub fn config_dir(self, user_home: &Path) -> PathBuf {
         match self {
-            Agent::Claude => return crate::home::claude_home(user_home).join("settings.json"),
-            Agent::Codex => return crate::home::codex_home(user_home).join("hooks.json"),
-            Agent::Agy | Agent::Grok => {}
+            Agent::Claude => crate::home::claude_home(user_home),
+            Agent::Codex => crate::home::codex_home(user_home),
+            Agent::Agy => user_home.join(".gemini"),
+            Agent::Grok => user_home.join(".grok"),
         }
-        user_home.join(match self {
-            Agent::Claude | Agent::Codex => unreachable!("handled above"),
-            Agent::Agy => ".gemini/config/hooks.json",
-            Agent::Grok => ".grok/config.toml",
-        })
+    }
+
+    pub fn file(self, user_home: &Path) -> PathBuf {
+        let dir = self.config_dir(user_home);
+        match self {
+            Agent::Claude => dir.join("settings.json"),
+            Agent::Codex => dir.join("hooks.json"),
+            Agent::Agy => dir.join("config/hooks.json"),
+            Agent::Grok => dir.join("config.toml"),
+        }
     }
 
     fn updated(self, text: &str) -> std::result::Result<String, String> {
@@ -316,7 +323,7 @@ pub fn turned_off(agent: Agent, user_home: &Path) -> Option<(&'static str, PathB
             claude_off(&read(&file)).then_some(("disableAllHooks", file))
         }
         Agent::Codex => {
-            let file = crate::home::codex_home(user_home).join("config.toml");
+            let file = agent.config_dir(user_home).join("config.toml");
             codex_off(&read(&file)).then_some(("features.hooks", file))
         }
         Agent::Agy | Agent::Grok => None,
@@ -328,7 +335,7 @@ pub fn turned_off(agent: Agent, user_home: &Path) -> Option<(&'static str, PathB
 /// The hash itself is not checked: Codex does not publish how it is made.
 pub fn codex_untrusted(user_home: &Path) -> Vec<&'static str> {
     let hooks = Agent::Codex.file(user_home);
-    let config = crate::home::codex_home(user_home).join("config.toml");
+    let config = Agent::Codex.config_dir(user_home).join("config.toml");
     let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     let state = read(&config)
         .parse::<toml::Table>()

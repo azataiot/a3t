@@ -28,6 +28,14 @@ impl Agent {
             Agent::Grok => "grok",
         }
     }
+    fn config_dir(self, user_home: &Path) -> PathBuf {
+        let agent = match self {
+            Agent::Claude => crate::hooks_install::Agent::Claude,
+            Agent::Codex => crate::hooks_install::Agent::Codex,
+            Agent::Grok => crate::hooks_install::Agent::Grok,
+        };
+        agent.config_dir(user_home)
+    }
 }
 
 pub use crate::home::user_home;
@@ -41,17 +49,17 @@ pub fn claude_slug(checkout: &Path) -> String {
 // The agent's own folder on this machine. Claude needs the checkout it runs in.
 pub fn native(agent: Agent, checkout: Option<&Path>) -> Result<PathBuf> {
     let home = user_home()?;
+    let base = agent.config_dir(&home);
     Ok(match agent {
         Agent::Claude => {
             let checkout =
                 checkout.ok_or_else(|| Error::new("claude memory needs a repo with az.toml"))?;
-            crate::home::claude_home(&home)
-                .join("projects")
+            base.join("projects")
                 .join(claude_slug(checkout))
                 .join("memory")
         }
-        Agent::Codex => crate::home::codex_home(&home).join("memories"),
-        Agent::Grok => home.join(".grok/memory-v2"),
+        Agent::Codex => base.join("memories"),
+        Agent::Grok => base.join("memory-v2"),
     })
 }
 
