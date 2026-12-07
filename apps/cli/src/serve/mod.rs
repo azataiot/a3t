@@ -89,51 +89,16 @@ pub(crate) fn serve(
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))
             .route("/p/{project}", get(docs::project))
-            .route("/p/{project}/docs/{doc}", get(docs::doc).post(docs::comment))
-            .route("/p/{project}/docs/{doc}/send", post(docs::send))
-            .route("/p/{project}/docs/{doc}/reply", post(docs::reply_comment))
-            .route(
-                "/p/{project}/docs/{doc}/comment/{id}/edit",
-                post(docs::edit_comment),
-            )
-            .route(
-                "/p/{project}/docs/{doc}/comment/{id}/delete",
-                post(docs::delete_comment),
-            )
-            .route(
-                "/p/{project}/docs/{doc}/question",
-                post(docs::answer_question),
-            )
-            .route("/p/{project}/docs/{doc}/diff", get(docs::doc_diff))
-            .route("/p/{project}/docs/{doc}/rev", get(docs::doc_rev))
             .route("/p/{project}/docs/{doc}/preview/{*asset}", get(inspector::project_preview))
             .route("/p/{project}/docs/{doc}/connections", get(inspector::project_connections))
-            .route("/p/{project}/docs/{doc}/files/{*asset}", get(docs::doc_asset))
-            .route("/u/docs/{doc}", get(docs::user_doc).post(docs::user_comment))
-            .route("/u/docs/{doc}/send", post(docs::user_send))
-            .route("/u/docs/{doc}/reply", post(docs::user_reply_comment))
-            .route(
-                "/u/docs/{doc}/comment/{id}/edit",
-                post(docs::user_edit_comment),
-            )
-            .route(
-                "/u/docs/{doc}/comment/{id}/delete",
-                post(docs::user_delete_comment),
-            )
-            .route(
-                "/u/docs/{doc}/question",
-                post(docs::user_answer_question),
-            )
-            .route("/u/docs/{doc}/diff", get(docs::user_doc_diff))
-            .route("/u/docs/{doc}/rev", get(docs::user_doc_rev))
             .route("/u/docs/{doc}/preview/{*asset}", get(inspector::user_preview))
             .route("/u/docs/{doc}/connections", get(inspector::user_connections))
-            .route("/u/docs/{doc}/files/{*asset}", get(docs::user_doc_asset))
             .route("/p/{project}/sheets/{sheet}", get(docs::sheet))
             .route("/p/{project}/pages/{page}", get(pages::page_slash))
             .route("/p/{project}/pages/{page}/", get(pages::page_index))
-            .route("/p/{project}/pages/{page}/{*asset}", get(pages::page_asset))
-            .with_state(app.clone());
+            .route("/p/{project}/pages/{page}/{*asset}", get(pages::page_asset));
+        let routes = docs::mount(routes, "/p/{project}/docs/{doc}");
+        let routes = docs::mount(routes, "/u/docs/{doc}").with_state(app.clone());
         let retry = routes.clone();
         let app = routes
             .layer(axum::middleware::from_fn(move |req, next| {

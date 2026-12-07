@@ -1,0 +1,515 @@
+use super::{in_store, loaded_of};
+use crate::serve::pages::pages_origin;
+use crate::serve::{App, Shared, blocking, home_crumb, project_crumb, query_value, render};
+use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
+use a3t_core::docs::Scope;
+use a3t_core::{Home, comments, datasets, docs, pages, sheets};
+use askama::Template;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use std::collections::HashMap;
+
+fn listed<T>(
+    listing: a3t_core::Result<docs::Listed<T>>,
+    label: &str,
+    unread: &mut Vec<String>,
+) -> Vec<T> {
+    match listing {
+        Ok(listing) => {
+            unread.extend(listing.unreadable);
+            listing.items
+        }
+        Err(e) => {
+            unread.push(format!("{label}: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+fn threads_of(doc: &docs::Doc, unread: &mut Vec<String>) -> Vec<comments::Thread> {
+    loaded_of(doc, unread).threads
+}
+
+struct Entry {
+    doc: docs::Doc,
+    project: Option<String>,
+    at: i64,
+    threads: Vec<comments::Thread>,
+}
+
+impl Entry {
+    fn href(&self) -> String {
+        match &self.project {
+            Some(p) => format!("/p/{p}/docs/{}", self.doc.name),
+            None => format!("/u/docs/{}", self.doc.name),
+        }
+    }
+
+    fn meta(&self, key: &str) -> &str {
+        self.doc.meta.get(key).map(|v| v.trim()).unwrap_or("")
+    }
+
+    fn open(&self) -> usize {
+        self.threads.iter().filter(|t| t.is_open()).count()
+    }
+
+    fn waiting(&self) -> usize {
+        self.threads.iter().filter(|t| t.waits_on_owner()).count()
+    }
+
+    fn awaits_approval(&self) -> bool {
+        self.meta("status").trim() == "awaiting_approval"
+    }
+
+    fn needs_owner(&self) -> bool {
+        self.awaits_approval() || self.waiting() > 0
+    }
+
+    fn row(&self, now: i64, context: Option<String>, needs: bool) -> Row {
+        let (reason, reason_kind) = match (needs, self.waiting()) {
+            (false, _) => (None, ""),
+            (true, 0) => (Some("awaiting approval".to_string()), "approval"),
+            (true, 1) => (Some("agent waits on you".to_string()), "agent"),
+            (true, n) => (Some(format!("{n} agent threads wait on you")), "agent"),
+        };
+        Row {
+            href: self.href(),
+            title: self.doc.title(),
+            kind: view::kind(self.meta("type")),
+            status: view::doc_badge(self.meta("status")),
+            context,
+            reason,
+            reason_kind,
+            linked: false,
+            disposition: Some(self.meta("disposition").to_string()).filter(|d| !d.is_empty()),
+            open: self.open(),
+            when: view::ago(now, self.at),
+            at: self.at,
+        }
+    }
+
+    fn context(&self) -> String {
+        match &self.project {
+            Some(p) => p.clone(),
+            None => "your docs".to_string(),
+        }
+    }
+}
+
+fn entries(
+    home: &Home,
+    list: Vec<docs::Doc>,
+    project: Option<&str>,
+    times: &HashMap<String, i64>,
+    unread: &mut Vec<String>,
+) -> Vec<Entry> {
+    list.into_iter()
+        .map(|doc| {
+            let threads = threads_of(&doc, unread);
+            let at = docs::changed_at(home, &doc, times);
+            Entry {
+                doc,
+                project: project.map(str::to_string),
+                at,
+                threads,
+            }
+        })
+        .collect()
+}
+
+fn newest_first(list: &mut [Entry]) {
+    list.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.doc.name.cmp(&b.doc.name)));
+}
+
+struct ProjectCard {
+    name: String,
+    docs: usize,
+    open: usize,
+    when: Option<Ago>,
+}
+
+#[derive(Template)]
+#[template(path = "index.html")]
+struct IndexPage {
+    layout: Layout,
+    needs: Vec<Row>,
+    needs_filters: bool,
+    recent: Vec<Row>,
+    projects: Vec<ProjectCard>,
+    user_docs: Vec<Row>,
+    doc_total: usize,
+    empty_store: bool,
+    unread: Vec<String>,
+}
+
+const RECENT: usize = 10;
+
+pub(in crate::serve) async fn index(State(app): Shared) -> Response {
+    blocking(move || render_index(&app)).await
+}
+
+fn render_index(app: &App) -> Response {
+    let projects = match docs::projects(&app.home) {
+        Ok(projects) => projects,
+        Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    let now = view::now();
+    let mut all = Vec::new();
+    let mut cards = Vec::new();
+    let mut unread = Vec::new();
+    let times = app.commit_times(&mut unread);
+    for p in docs::unservable_projects(&app.home).unwrap_or_default() {
+        unread.push(format!(
+            "project {p:?}: a project name with characters other than letters, digits, `.`, `_` and `-` has no page"
+        ));
+    }
+    let user_list = listed(docs::docs(&app.home, Scope::User), "your docs", &mut unread);
+    let mut user = entries(&app.home, user_list, None, &times, &mut unread);
+    for p in &projects {
+        let list = listed(
+            docs::docs(&app.home, Scope::Project(p)),
+            &format!("project {p}"),
+            &mut unread,
+        );
+        let list = entries(&app.home, list, Some(p), &times, &mut unread);
+        let linked: Vec<&Entry> = user
+            .iter()
+            .filter(|e| docs::linked_projects(&e.doc).contains(p))
+            .collect();
+        let shown = || list.iter().chain(linked.iter().copied());
+        cards.push(ProjectCard {
+            name: p.clone(),
+            docs: shown().count(),
+            open: shown().map(Entry::open).sum(),
+            when: shown().map(|e| e.at).max().map(|t| view::ago(now, t)),
+        });
+        all.extend(list);
+    }
+    newest_first(&mut user);
+    let user_docs = user
+        .iter()
+        .map(|e| {
+            let linked = docs::linked_projects(&e.doc);
+            e.row(now, (!linked.is_empty()).then(|| linked.join(", ")), false)
+        })
+        .collect();
+    all.extend(user);
+    newest_first(&mut all);
+    let needs: Vec<Row> = all
+        .iter()
+        .filter(|e| e.needs_owner())
+        .map(|e| e.row(now, Some(e.context()), true))
+        .collect();
+    let has_approval = needs.iter().any(|r| r.reason_kind == "approval");
+    let has_agent = needs.iter().any(|r| r.reason_kind == "agent");
+    let needs_filters = has_approval && has_agent;
+    let recent = all
+        .iter()
+        .take(RECENT)
+        .map(|e| e.row(now, Some(e.context()), false))
+        .collect();
+    render(IndexPage {
+        layout: Layout::new("Inbox", vec![Crumb::here("a3t")]).with_badge(needs.len()),
+        needs,
+        needs_filters,
+        recent,
+        empty_store: all.is_empty() && cards.is_empty() && unread.is_empty(),
+        doc_total: all.len(),
+        projects: cards,
+        user_docs,
+        unread: in_store(&app.home, unread),
+    })
+}
+
+struct DatasetRow {
+    name: String,
+    repo: String,
+    revision: String,
+    when: Option<Ago>,
+}
+
+#[derive(Template)]
+#[template(path = "project.html")]
+struct ProjectPage {
+    layout: Layout,
+    name: String,
+    doc_total: usize,
+    open: usize,
+    type_chips: Vec<Chip>,
+    status_chips: Vec<Chip>,
+    disposition_chips: Vec<Chip>,
+    filtered: bool,
+    docs: Vec<Row>,
+    sheets: Vec<sheets::Sheet>,
+    pages: Vec<pages::Page>,
+    pages_base: String,
+    datasets: Vec<DatasetRow>,
+    secret_names: Vec<String>,
+    docs_unread: bool,
+    unread: Vec<String>,
+}
+
+// The status filter opens on the active docs, so its "any" chip needs a
+// value of its own and the plain link means "active".
+const ACTIVE: &str = "active";
+const ANY: &str = "any";
+
+fn chips(list: &[Entry], filter: &HashMap<String, String>, key: &str) -> Vec<Chip> {
+    let grouped = key == "status";
+    let mut values: Vec<&str> = list
+        .iter()
+        .map(|e| e.meta(key))
+        .filter(|v| !v.is_empty() && !(grouped && docs::same_value(v, ACTIVE)))
+        .collect();
+    values.sort_unstable_by_key(|v| v.to_ascii_lowercase());
+    values.dedup_by(|a, b| docs::same_value(a, b));
+    let hides = grouped && list.iter().any(|e| e.doc.is_finished());
+    // A disposition can hide its docs, so one value in use is enough for chips.
+    let needed = if key == "disposition" { 1 } else { 2 };
+    if values.len() < needed && !filter.contains_key(key) && !hides {
+        return Vec::new();
+    }
+    let chosen = filter.get(key).map(String::as_str);
+    let mut out = if grouped {
+        vec![
+            Chip {
+                label: ANY.to_string(),
+                href: with_value(filter, key, ANY),
+                on: chosen == Some(ANY),
+            },
+            Chip {
+                label: ACTIVE.to_string(),
+                href: other_filter(filter, key),
+                on: chosen == Some(ACTIVE)
+                    || chosen.is_none() && !filter.contains_key("disposition"),
+            },
+        ]
+    } else {
+        vec![Chip {
+            label: ANY.to_string(),
+            href: other_filter(filter, key),
+            on: chosen.is_none(),
+        }]
+    };
+    out.extend(values.into_iter().map(|v| Chip {
+        label: v.replace('_', " "),
+        href: with_value(filter, key, v),
+        on: chosen.is_some_and(|c| docs::same_value(c, v)),
+    }));
+    out
+}
+
+fn with_value(filter: &HashMap<String, String>, key: &str, value: &str) -> String {
+    let mut href = other_filter(filter, key);
+    href.push_str(if href == "?" { "" } else { "&" });
+    href.push_str(&format!("{key}={}", query_value(value)));
+    href
+}
+
+fn shows(entry: &Entry, filter: &HashMap<String, String>) -> bool {
+    let same = |key: &str| {
+        filter
+            .get(key)
+            .is_none_or(|want| docs::same_value(entry.meta(key), want))
+    };
+    let status = entry.meta("status");
+    // A chosen disposition shows its docs, finished or not, as in `az search`.
+    let status_shown = match filter.get("status").map(String::as_str) {
+        None if filter.contains_key("disposition") => true,
+        None | Some(ACTIVE) => !entry.doc.is_finished(),
+        Some(ANY) => true,
+        Some(want) => docs::same_value(status, want),
+    };
+    same("type") && same("disposition") && status_shown
+}
+
+// A chip changes one filter and keeps the other.
+fn other_filter(filter: &HashMap<String, String>, key: &str) -> String {
+    let keep: Vec<String> = ["type", "status", "disposition"]
+        .iter()
+        .filter(|k| **k != key)
+        .filter_map(|k| filter.get(*k).map(|v| format!("{k}={}", query_value(v))))
+        .collect();
+    format!("?{}", keep.join("&"))
+}
+
+pub(in crate::serve) async fn project(
+    State(app): Shared,
+    Path(project): Path<String>,
+    Query(filter): Query<HashMap<String, String>>,
+) -> Response {
+    blocking(move || render_project(&app, project, filter)).await
+}
+
+fn render_project(app: &App, project: String, filter: HashMap<String, String>) -> Response {
+    let listing = match docs::docs(&app.home, Scope::Project(&project)) {
+        Ok(listing) => listing,
+        Err(e) => return app.fail_error(&e),
+    };
+    let now = view::now();
+    let mut unread = listing.unreadable;
+    let list = listing.items;
+    let times = app.commit_times(&mut unread);
+    let own = entries(&app.home, list, Some(&project), &times, &mut unread);
+    // An unreadable user doc cannot say which projects it links, so every
+    // project page names it.
+    let linked_list = listed(docs::docs(&app.home, Scope::User), "your docs", &mut unread)
+        .into_iter()
+        .filter(|d| docs::linked_projects(d).contains(&project))
+        .collect();
+    let linked = entries(&app.home, linked_list, None, &times, &mut unread);
+    let doc_total = own.len() + linked.len();
+    let open = own.iter().chain(&linked).map(Entry::open).sum();
+    let mut rows: Vec<(bool, Row)> = own
+        .iter()
+        .map(|e| (false, e))
+        .chain(linked.iter().map(|e| (true, e)))
+        .filter(|(_, e)| shows(e, &filter))
+        .map(|(is_linked, e)| {
+            let mut row = e.row(now, None, false);
+            row.linked = is_linked;
+            (e.open() > 0, row)
+        })
+        .collect();
+    rows.sort_by(|(a_open, a), (b_open, b)| b_open.cmp(a_open).then(b.at.cmp(&a.at)));
+    let all: Vec<Entry> = own.into_iter().chain(linked).collect();
+    let docs_unread = !unread.is_empty();
+    let sheets = listed(sheets::list(&app.home, &project), "sheets", &mut unread);
+    let pages = listed(pages::list(&app.home, &project), "pages", &mut unread);
+    let datasets = match datasets::list(&app.home, &project) {
+        Ok(listing) => {
+            unread.extend(listing.unreadable.iter().map(|n| format!("dataset {n}")));
+            listing.datasets
+        }
+        Err(e) => {
+            unread.push(format!("datasets: {e}"));
+            Vec::new()
+        }
+    };
+    let datasets = datasets
+        .into_iter()
+        .map(|d| DatasetRow {
+            when: a3t_core::secrets::stamp::epoch(&d.pushed_at).map(|t| view::ago(now, t)),
+            revision: d.revision[..d.revision.len().min(12)].to_string(),
+            name: d.name,
+            repo: d.repo,
+        })
+        .collect();
+    let secret_names = match a3t_core::secrets::key_list::read(&app.home, &project) {
+        Ok(list) => list.names,
+        Err(e) => {
+            unread.push(format!("secret names: {e}"));
+            Vec::new()
+        }
+    };
+    render(ProjectPage {
+        layout: Layout::new(&project, vec![home_crumb(), Crumb::here(&project)]),
+        secret_names,
+        type_chips: chips(&all, &filter, "type"),
+        status_chips: chips(&all, &filter, "status"),
+        disposition_chips: chips(&all, &filter, "disposition"),
+        filtered: !all.is_empty()
+            && (filter.contains_key("type")
+                || filter.contains_key("disposition")
+                || filter.get("status").is_none_or(|s| s != ANY)),
+        docs: rows.into_iter().map(|(_, r)| r).collect(),
+        sheets,
+        pages,
+        pages_base: app
+            .pages_host
+            .as_deref()
+            .map(pages_origin)
+            .unwrap_or_default(),
+        datasets,
+        doc_total,
+        open,
+        name: project,
+        docs_unread,
+        unread: in_store(&app.home, unread),
+    })
+}
+
+#[derive(Template)]
+#[template(path = "sheet.html")]
+struct SheetPage {
+    layout: Layout,
+    name: String,
+    title: String,
+    tab: String,
+    tabs: Vec<Chip>,
+    head: Vec<view::Cell>,
+    rows: Vec<Vec<view::Cell>>,
+}
+
+pub(in crate::serve) async fn sheet(
+    State(app): Shared,
+    Path((project, name)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    blocking(move || render_sheet(&app, project, name, query)).await
+}
+
+fn render_sheet(
+    app: &App,
+    project: String,
+    name: String,
+    query: HashMap<String, String>,
+) -> Response {
+    let found = match sheets::find(&app.home, &project, &name) {
+        Ok(found) => found,
+        Err(e) => return app.fail_error(&e),
+    };
+    let (stored_project, stored_name) = sheets::stored_names(&app.home, &project, &name);
+    let layout = Layout::new(
+        &found.title,
+        vec![
+            home_crumb(),
+            project_crumb(&project),
+            Crumb::here(&found.title),
+        ],
+    )
+    .with_agent_prompt(view::sheet_prompt(
+        &found.title,
+        &stored_project,
+        &stored_name,
+    ));
+    let Some(tab) = query
+        .get("tab")
+        .cloned()
+        .or_else(|| found.tabs.first().cloned())
+    else {
+        return render(SheetPage {
+            layout,
+            name,
+            title: found.title,
+            tab: String::new(),
+            tabs: Vec::new(),
+            head: Vec::new(),
+            rows: Vec::new(),
+        });
+    };
+    let csv = match sheets::read_tab(&app.home, &project, &name, &tab) {
+        Ok(csv) => csv,
+        Err(e) => return app.fail_error(&e),
+    };
+    let tabs = found
+        .tabs
+        .iter()
+        .map(|t| Chip {
+            label: t.clone(),
+            href: format!("?tab={}", query_value(t)),
+            on: *t == tab,
+        })
+        .collect();
+    let (head, rows) = view::grid(sheets::parse_csv(&csv));
+    render(SheetPage {
+        layout,
+        name,
+        title: found.title,
+        tab,
+        tabs,
+        head,
+        rows,
+    })
+}

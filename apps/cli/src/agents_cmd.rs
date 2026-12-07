@@ -1,0 +1,261 @@
+use crate::secrets_cmd::Outcome;
+use a3t_core::{
+    Home, Project, Result, hook, hooks_install, memory, permissions_install, rules, skills,
+};
+use clap::Subcommand;
+use std::path::Path;
+
+#[derive(Subcommand)]
+pub enum HookEvent {
+    /// Link the project, its rules and its skills, then sync
+    SessionStart {
+        /// Ask the Claude desktop app to grant the store folder
+        #[arg(long)]
+        file_pane_hint: bool,
+    },
+    /// Sync, at most once in five minutes
+    Stop,
+}
+
+#[derive(Subcommand)]
+pub enum RulesAction {
+    /// Link user/AGENTS.md for one agent: claude, codex, agy or grok
+    Install {
+        agent: Option<String>,
+        /// Every agent
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum HooksAction {
+    /// Add the a3t entries for one agent: claude, codex, agy or grok
+    Install {
+        agent: Option<String>,
+        /// Every agent
+        #[arg(long)]
+        all: bool,
+        /// Also the permission rules for the store and az
+        #[arg(long)]
+        permissions: bool,
+        /// Also the link to the global rules file, as `az rules install`
+        #[arg(long)]
+        rules: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MemoryAction {
+    /// Give an agent's memory folder a home in the store: claude, codex or grok
+    Link {
+        agent: String,
+        /// Also take over a folder that links somewhere else
+        #[arg(long)]
+        adopt_link: bool,
+    },
+    /// Agent memory folders in the store
+    List,
+    /// Print an agent's markdown notes
+    Show {
+        agent: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        machine: Option<String>,
+    },
+    /// Copy a machine's notes from the store into an empty agent folder
+    Restore {
+        agent: String,
+        /// The machine whose notes to copy
+        #[arg(long)]
+        machine: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SkillsAction {
+    /// Hub skills and this project's skills
+    List,
+    /// Link this project's skills into the repo for every agent
+    Link,
+    /// Link the hub skills for one agent: claude, codex, agy or grok
+    Install {
+        agent: Option<String>,
+        /// Every agent
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+// A hook must never fail a session, so every problem is a line and the exit
+// code stays 0.
+pub fn run_hook(event: &HookEvent) -> Outcome {
+    let located = Home::locate().and_then(|home| {
+        let start = std::env::current_dir()?;
+        Ok((home, hook::session_folder(&hook_input(), start)))
+    });
+    let lines = match (located, event) {
+        (Err(e), _) => vec![format!("a3t: {e}")],
+        (Ok((home, cwd)), HookEvent::SessionStart { file_pane_hint }) => {
+            hook::session_start(&home, &cwd, *file_pane_hint)
+        }
+        (Ok((home, cwd)), HookEvent::Stop) => hook::stop(&home, &cwd),
+    };
+    Outcome { lines, code: 0 }
+}
+
+// An agent closes the input after it writes it. A pipe that stays open must
+// not hold the session, so the read gives up after a short wait.
+fn hook_input() -> Vec<u8> {
+    use std::io::{IsTerminal, Read};
+    if std::io::stdin().is_terminal() {
+        return Vec::new();
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut input = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut input);
+        let _ = send.send(input);
+    });
+    receive
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_default()
+}
+
+pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
+    let HooksAction::Install {
+        agent,
+        all,
+        permissions,
+        rules: link_rules,
+    } = action;
+    let user_home = a3t_core::home::user_home()?;
+    let agents = chosen_agents(agent, all)?;
+    // Every change is judged before the first write, so a refusal
+    // leaves each agent as it was.
+    let mut edits = hooks_install::Edits::default();
+    let mut lines = Vec::new();
+    // The hooks go into the plan first, so they are written before
+    // the permission rules.
+    for &agent in &agents {
+        lines.push(hooks_install::plan(&mut edits, agent, &user_home)?);
+        if permissions {
+            lines.push(permissions_install::plan(
+                &mut edits, home, agent, &user_home,
+            )?);
+        }
+        if link_rules {
+            rules::check_global(home, agent, &user_home)?;
+        }
+    }
+    for &agent in agents.iter().filter(|_| link_rules) {
+        let target = rules::global_target(agent, &user_home);
+        if edits.touches(&target) {
+            return Err(a3t_core::Error::new(format!(
+                "{} is one file with a settings file of this install, so nothing was written",
+                target.display()
+            )));
+        }
+    }
+    edits.write()?;
+    if link_rules {
+        for &agent in &agents {
+            lines.push(rules::install_global(home, agent, &user_home)?);
+        }
+    }
+    Ok(lines)
+}
+
+pub fn rules(home: &Home, action: RulesAction) -> Result<Vec<String>> {
+    let RulesAction::Install { agent, all } = action;
+    let user_home = a3t_core::home::user_home()?;
+    chosen_agents(agent, all)?
+        .into_iter()
+        .map(|agent| rules::install_global(home, agent, &user_home))
+        .collect()
+}
+
+pub fn memory(home: &Home, cwd: &Path, action: MemoryAction) -> Result<Vec<String>> {
+    let project = Project::find(cwd).ok();
+    let name = project.as_ref().map(|p| p.name.clone());
+    match action {
+        MemoryAction::Link { agent, adopt_link } => {
+            let agent = memory::Agent::parse(&agent)?;
+            let root = project.as_ref().map(|p| p.root.clone());
+            Ok(vec![memory::link(
+                home,
+                agent,
+                root.as_deref(),
+                name.as_deref(),
+                adopt_link,
+            )?])
+        }
+        MemoryAction::List => {
+            let machine = home.settings()?.machine;
+            Ok(memory::folders(home)?
+                .into_iter()
+                .map(|f| {
+                    let here = [memory::Agent::Codex, memory::Agent::Grok]
+                        .into_iter()
+                        .any(|a| {
+                            memory::native(a, None)
+                                .ok()
+                                .is_some_and(|n| std::fs::read_link(n).is_ok_and(|t| t == f.path))
+                                || (a == memory::Agent::Codex
+                                    && f.label == format!("codex/{machine}")
+                                    && memory::copy_registered(home, a))
+                        });
+                    format!(
+                        "{}: {} markdown file(s){}",
+                        f.label,
+                        f.markdown,
+                        if here { ", linked here" } else { "" }
+                    )
+                })
+                .collect())
+        }
+        MemoryAction::Show {
+            agent,
+            project,
+            machine,
+        } => {
+            let agent = memory::Agent::parse(&agent)?;
+            let project = match agent {
+                memory::Agent::Claude => project.or(name),
+                _ => project,
+            };
+            let text = memory::show(home, agent, project.as_deref(), machine.as_deref())?;
+            std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes())?;
+            Ok(vec![])
+        }
+        MemoryAction::Restore { agent, machine } => Ok(vec![memory::restore(
+            home,
+            memory::Agent::parse(&agent)?,
+            &machine,
+        )?]),
+    }
+}
+
+pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<String>> {
+    if let SkillsAction::Install { agent, all } = action {
+        let user_home = a3t_core::home::user_home()?;
+        return skills::install_global(home, &chosen_agents(agent, all)?, &user_home);
+    }
+    let project = Project::find(cwd)?;
+    match action {
+        SkillsAction::List => Ok(skills::list(home, &project.name)),
+        SkillsAction::Link => skills::link(home, &project.name, &project.root),
+        SkillsAction::Install { .. } => unreachable!("handled above"),
+    }
+}
+
+fn chosen_agents(agent: Option<String>, all: bool) -> Result<Vec<hooks_install::Agent>> {
+    match (agent, all) {
+        (Some(name), false) => Ok(vec![hooks_install::Agent::parse(&name)?]),
+        (None, true) => Ok(hooks_install::AGENTS.to_vec()),
+        _ => Err(a3t_core::Error::new(
+            "name one agent (claude, codex, agy, grok) or pass --all",
+        )),
+    }
+}
