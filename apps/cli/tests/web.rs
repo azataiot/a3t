@@ -220,9 +220,14 @@ fn a_doc_renders_headings_tables_and_mermaid() {
         assert!(html.contains(&format!("data-zoom=\"{button}\"")), "{html}");
     }
     let doc_js_href = asset_href(&html, "/assets/doc-");
-    let (doc_js_code, doc_js) = get(&server, &doc_js_href);
-    assert_eq!(doc_js_code, 200);
-    assert!(doc_js.contains("mermaid.run("), "{doc_js}");
+    let doc_modules = fetch_js_modules(&server, &doc_js_href);
+    assert!(doc_modules.len() > 1, "expected split doc ES modules");
+    assert!(
+        doc_modules
+            .iter()
+            .any(|(_, body)| body.contains("mermaid.run(")),
+        "{doc_modules:?}"
+    );
 }
 
 #[test]
@@ -2897,6 +2902,46 @@ fn asset_href(html: &str, prefix: &str) -> String {
     rest[..end].to_string()
 }
 
+fn fetch_js_modules(server: &Server, entry: &str) -> Vec<(String, String)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut queue = std::collections::VecDeque::from([entry.to_string()]);
+    let mut modules = Vec::new();
+    while let Some(href) = queue.pop_front() {
+        if !seen.insert(href.clone()) {
+            continue;
+        }
+        let (status, headers, body) = fetch(server, &href);
+        assert_eq!(status, 200, "{href}");
+        assert_eq!(
+            header(&headers, "content-type"),
+            Some("text/javascript; charset=utf-8"),
+            "{href}"
+        );
+        assert_eq!(
+            header(&headers, "cache-control"),
+            Some("public, max-age=31536000, immutable"),
+            "{href}"
+        );
+        assert_eq!(header(&headers, "vary"), Some("Accept-Encoding"), "{href}");
+        assert_eq!(
+            header(&headers, "x-content-type-options"),
+            Some("nosniff"),
+            "{href}"
+        );
+        assert!(!body.is_empty(), "{href}");
+        for line in body.lines() {
+            if let Some((_, rest)) = line.split_once("from \"")
+                && let Some(target) = rest.split('"').next()
+                && target.starts_with("/assets/")
+            {
+                queue.push_back(target.to_string());
+            }
+        }
+        modules.push((href, body));
+    }
+    modules
+}
+
 #[test]
 fn the_logo_names_a3t_and_keeps_its_colour_on_hover() {
     let s = Sandbox::new();
@@ -4404,10 +4449,10 @@ fn every_page_shares_one_copy_and_one_toast_helper() {
     assert_eq!(base_js.matches("function toast(").count(), 1);
     let (_, doc_html) = get(&server, "/p/myapp/docs/plan-x");
     let doc_js_href = asset_href(&doc_html, "/assets/doc-");
-    let (status, doc_js) = get(&server, &doc_js_href);
-    assert_eq!(status, 200);
-    assert_eq!(doc_js.matches("function copyText(").count(), 0);
-    assert_eq!(doc_js.matches("function toast(").count(), 0);
+    for (href, body) in fetch_js_modules(&server, &doc_js_href) {
+        assert_eq!(body.matches("function copyText(").count(), 0, "{href}");
+        assert_eq!(body.matches("function toast(").count(), 0, "{href}");
+    }
 }
 
 #[test]
@@ -5106,10 +5151,22 @@ fn pages_use_hashed_immutable_assets_without_inline_scripts_and_expose_aria_labe
         assert!(!body.is_empty(), "{href}");
     }
 
-    let (_, doc_js) = get(&server, &doc_js_href);
-    assert!(doc_js.contains("crypto.getRandomValues"));
-    assert!(doc_js.contains("cardSizes.disconnect()"));
-    assert!(doc_js.contains("AbortController"));
-    assert!(doc_js.contains("applyFetchedPage"));
-    assert!(doc_js.contains("inFlightMutations"));
+    assert!(
+        doc_html.contains(&format!(
+            "<script type=\"module\" src=\"{doc_js_href}\"></script>"
+        )),
+        "{doc_html}"
+    );
+    let doc_modules = fetch_js_modules(&server, &doc_js_href);
+    assert_eq!(doc_modules.len(), 8, "{doc_modules:?}");
+    let combined: String = doc_modules
+        .iter()
+        .map(|(_, body)| body.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(combined.contains("crypto.getRandomValues"));
+    assert!(combined.contains("cardSizes.disconnect()"));
+    assert!(combined.contains("AbortController"));
+    assert!(combined.contains("applyFetchedPage"));
+    assert!(combined.contains("inFlightMutations"));
 }

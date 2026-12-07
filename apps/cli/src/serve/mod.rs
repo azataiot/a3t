@@ -71,21 +71,6 @@ pub(crate) fn serve(
             .route("/assets/react-grab-0.2.0.mjs", get(async |headers: HeaderMap| {
                 pages::javascript_asset(headers, include_bytes!("../../assets/react-grab-0.2.0.mjs.gz")).await
             }))
-            .route(&crate::assets::STYLE.href, get(async |headers: HeaderMap| {
-                crate::assets::STYLE.serve(&headers)
-            }))
-            .route(&crate::assets::BASE_JS.href, get(async |headers: HeaderMap| {
-                crate::assets::BASE_JS.serve(&headers)
-            }))
-            .route(&crate::assets::UI_FEEDBACK_JS.href, get(async |headers: HeaderMap| {
-                crate::assets::UI_FEEDBACK_JS.serve(&headers)
-            }))
-            .route(&crate::assets::INSPECTOR_JS.href, get(async |headers: HeaderMap| {
-                crate::assets::INSPECTOR_JS.serve(&headers)
-            }))
-            .route(&crate::assets::DOC_JS.href, get(async |headers: HeaderMap| {
-                crate::assets::DOC_JS.serve(&headers)
-            }))
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))
             .route("/p/{project}", get(docs::project))
@@ -97,8 +82,15 @@ pub(crate) fn serve(
             .route("/p/{project}/pages/{page}", get(pages::page_slash))
             .route("/p/{project}/pages/{page}/", get(pages::page_index))
             .route("/p/{project}/pages/{page}/{*asset}", get(pages::page_asset));
-        let routes = docs::mount(routes, "/p/{project}/docs/{doc}");
-        let routes = docs::mount(routes, "/u/docs/{doc}").with_state(app.clone());
+        let mut routes = docs::mount(routes, "/p/{project}/docs/{doc}");
+        routes = docs::mount(routes, "/u/docs/{doc}");
+        for asset in crate::assets::all() {
+            routes = routes.route(
+                &asset.href,
+                get(async move |headers: HeaderMap| asset.serve(&headers)),
+            );
+        }
+        let routes = routes.with_state(app.clone());
         let retry = routes.clone();
         let app = routes
             .layer(axum::middleware::from_fn(move |req, next| {
