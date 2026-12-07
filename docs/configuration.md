@@ -26,11 +26,22 @@ lint = "just lint"
 | `merge` | `squash` |
 | `release` | `none` |
 | `worktree` | `false` |
-| `review` | empty. A list prints with commas |
 | `test`, `lint`, `check` | empty |
 | `excalidraw` | the project name |
 
 Run `az config check` to validate the nearest project file offline. Use `az config check --file PATH` to check a specific file. Export the schema with `az config schema`. [Configuration format](specs/az-toml/README.md)
+
+### Worktree creation with w3
+
+`workflow.base` sets the pull request target. To choose the starting commit for `w3 add`, set the w3 option in the same `az.toml`.
+
+```toml
+[w3.add]
+base = "origin/main"
+```
+
+This uses the last fetched `origin/main`. Fetch first when you need the latest remote commit.
+With no base override, w3 uses the current checkout’s `HEAD`.
 
 ### Settings files
 

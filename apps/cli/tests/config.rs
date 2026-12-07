@@ -20,11 +20,11 @@ fn check_and_export_work_outside_git_without_a_store() {
 
     write(
         &child.join("az.toml"),
-        "[project]\nname='alpha'\n[workflow]\nreview=['a',7]\n",
+        "[project]\nname='alpha'\n[workflow]\nbase=7\n",
     );
     let out = s.az("east", &child, &["config", "check"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("review"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("base"), "{}", stderr(&out));
     let out = s.az("east", &child, &["config", "check", "--file", "../az.toml"]);
     assert_ok(&out);
     assert!(!s.a3t_home("east").exists());
@@ -62,7 +62,6 @@ fn check_reports_constraints_without_echoing_input_values() {
             "[project]\nname='alpha'\n[workflow]\nbase=2026-01-01",
             "string",
         ),
-        ("[project]\nname='alpha'\n[workflow]\nreview=7", "array"),
         (
             "[project]\nname='alpha'\n[workflow]\nworktre='TRACE_MARKER'",
             "worktre",
@@ -95,9 +94,46 @@ fn check_accepts_legacy_and_format_one_settings() {
     let s = Sandbox::new();
     for text in [
         "[project]\nname='alpha'\nstore='a3t'\n",
-        "version=1\n[project]\nname='alpha'\nstore=7\n[workflow]\nreview=['a','b']\nworktree=true\n[secrets]\nglobal=['EXAMPLE_TOKEN']\n",
+        "version=1\n[project]\nname='alpha'\nstore=7\n[workflow]\nworktree=true\n[secrets]\nglobal=['EXAMPLE_TOKEN']\n",
     ] {
         write(&s.root.join("az.toml"), text);
         assert_ok(&s.az("east", &s.root, &["config", "check"]));
+    }
+}
+
+#[test]
+fn check_rejects_the_retired_review_setting() {
+    let s = Sandbox::new();
+    for version in ["", "version=1\n"] {
+        for value in ["'owner'", "['owner']"] {
+            let text = format!("{version}[project]\nname='alpha'\n[workflow]\nreview={value}");
+            write(&s.root.join("az.toml"), &text);
+            let out = s.az("east", &s.root, &["config", "check"]);
+            assert!(!out.status.success(), "{text}");
+            assert!(
+                stderr(&out).contains("unknown field(s): review"),
+                "{}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn get_rejects_the_retired_review_setting() {
+    let s = Sandbox::new();
+    for workflow in ["", "[workflow]\nreview=['owner']"] {
+        write(
+            &s.root.join("az.toml"),
+            &format!("[project]\nname='alpha'\n{workflow}"),
+        );
+        let out = s.az("east", &s.root, &["config", "get", "review"]);
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("unknown key: review"),
+            "{}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty());
     }
 }
