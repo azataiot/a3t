@@ -4,6 +4,23 @@
 
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.6.1](https://github.com/azataiot/a3t/compare/v0.6.0...v0.6.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* atomic dir swap, vault sync signing, and secrets correctness ([#7](https://github.com/azataiot/a3t/issues/7)) ([9dc2ca5](https://github.com/azataiot/a3t/commit/9dc2ca5c22c7bebe6996a77d9fb0619ce218c446))
+* lock comment writes, harden link and cycle guards, and fix docs ([#8](https://github.com/azataiot/a3t/issues/8)) ([e31e87c](https://github.com/azataiot/a3t/commit/e31e87cade15f6ad92612836503d8636663090de))
+* **review:** accept custom answers to document questions ([#6](https://github.com/azataiot/a3t/issues/6)) ([79f4514](https://github.com/azataiot/a3t/commit/79f4514bd3662ff31e7f1c92b3daf17c99ffb643))
+* **security:** harden secrets runtime, guard, screen, and update source ([#5](https://github.com/azataiot/a3t/issues/5)) ([76d9131](https://github.com/azataiot/a3t/commit/76d9131d5944020025495cf5972433f72f383fde))
+* **security:** harden serve headers, rotate rules, and store inputs ([#3](https://github.com/azataiot/a3t/issues/3)) ([683c490](https://github.com/azataiot/a3t/commit/683c4904a129e5e787033c08775885ecacfa8eee))
+
+
+### Performance Improvements
+
+* **serve:** stream files, narrow link cache lock, and speed up search and history ([#9](https://github.com/azataiot/a3t/issues/9)) ([16c240f](https://github.com/azataiot/a3t/commit/16c240ffa7d7376212663e520640ddcc3d4f7a71))
+* **web:** serve hashed static assets and fix viewer fetch and observer bugs ([#10](https://github.com/azataiot/a3t/issues/10)) ([d2f5e86](https://github.com/azataiot/a3t/commit/d2f5e86f350fdb49ba52cb6a5a7329a95e2ac810))
+
 ## [0.6.0](https://github.com/azataiot/a3t/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 
