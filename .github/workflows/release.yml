@@ -83,8 +83,12 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: |
-          command -v rustup || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.99.0
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
       - name: Build and check the release archive
         env:
           A3T_RELEASE_REPO: ${{ github.repository }}

@@ -2483,15 +2483,25 @@ fn wrapped(s: &Sandbox, repo: &Path, (first, rest): (&str, &str)) -> (Wrapped, S
         path_file.display(),
         pid_file.display()
     );
-    let az = s
-        .command(
-            env!("CARGO_BIN_EXE_az"),
-            "east",
-            repo,
-            &["secrets", "run", "--", "sh", "-c", &script],
-        )
-        .spawn()
-        .unwrap();
+    use std::os::unix::process::CommandExt;
+    let mut cmd = s.command(
+        env!("CARGO_BIN_EXE_az"),
+        "east",
+        repo,
+        &["secrets", "run", "--", "sh", "-c", &script],
+    );
+    // Non-interactive shells inherit SIG_IGN for SIGINT/SIGHUP, which stops
+    // POSIX sh from trapping or terminating on those signals.
+    unsafe {
+        cmd.pre_exec(|| {
+            use nix::sys::signal::{SigHandler, Signal, signal};
+            for sig in [Signal::SIGINT, Signal::SIGHUP, Signal::SIGTERM] {
+                let _ = signal(sig, SigHandler::SigDfl);
+            }
+            Ok(())
+        });
+    }
+    let az = cmd.spawn().unwrap();
     let mut run = Wrapped {
         az,
         command_pid: String::new(),

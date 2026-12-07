@@ -19,11 +19,60 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: |
-          curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.99.0 --component rustfmt,clippy
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  check-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
+      - run: cargo test --workspace
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
+      - name: Install Playwright and Chromium
+        run: |
+          pw_dir=$(mktemp -d)
+          npm --prefix "$pw_dir" install --no-save --ignore-scripts playwright@1.65.2
+          "$pw_dir/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$pw_dir/node_modules" >> "$GITHUB_ENV"
+      - name: Run browser viewer tests
+        env:
+          CHROME_CHANNEL: bundled
+        run: |
+          set -o pipefail
+          log=$(mktemp)
+          cargo test -p a3t-cli --test web -- --ignored --exact saving_after_a_document_edit_focuses_the_inserted_question | tee "$log"
+          grep -q '1 passed;' "$log"
 
   release-workspace:
     runs-on: ubuntu-latest
@@ -31,8 +80,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.99.0 --profile minimal
+      - run: |
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
       - run: python3 .github/scripts/check-workspace.py
-        env:
-          RUSTUP_TOOLCHAIN: 1.99.0
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'

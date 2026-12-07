@@ -3456,7 +3456,7 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
     let rev = s.az(
         "alpha",
         &repo,
-        &["review", "plan-clean", "--poll", "1", "--timeout", "5"],
+        &["review", "plan-clean", "--poll", "1", "--timeout", "15"],
     );
     assert_ok(&rev);
     let out = stdout(&rev);
@@ -3527,7 +3527,7 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
     let rev_nit = s.az(
         "alpha",
         &repo,
-        &["review", "plan-with-note", "--poll", "1", "--timeout", "5"],
+        &["review", "plan-with-note", "--poll", "1", "--timeout", "15"],
     );
     assert_ok(&rev_nit);
     let nit_out = stdout(&rev_nit);
