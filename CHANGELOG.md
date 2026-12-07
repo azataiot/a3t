@@ -4,6 +4,17 @@
 
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.7.0](https://github.com/azataiot/a3t/compare/v0.6.1...v0.7.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* **config:** remove workflow.review from az.toml and use of the review key from az config get.
+
+### Features
+
+* **config:** validate az.toml offline and retire workflow.review ([#16](https://github.com/azataiot/a3t/issues/16)) ([c8426b2](https://github.com/azataiot/a3t/commit/c8426b208948c53271481c99f396f4bbacf5059b))
+
 ## [0.6.1](https://github.com/azataiot/a3t/compare/v0.6.0...v0.6.1) (2026-12-07)
 
 
