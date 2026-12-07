@@ -8,7 +8,7 @@
       "enum": [
         1
       ],
-      "description": "Project configuration format. Omitting this key preserves legacy hook selection."
+      "description": "Project configuration format. The current CLI accepts files without a version."
     },
     "project": {
       "type": "object",
@@ -20,6 +20,9 @@
           "not": {
             "pattern": "[^A-Za-z0-9._-]"
           }
+        },
+        "store": {
+          "type": "string"
         }
       },
       "additionalProperties": true,
@@ -102,23 +105,5 @@
   "additionalProperties": true,
   "required": [
     "project"
-  ],
-  "anyOf": [
-    {
-      "required": [
-        "version"
-      ]
-    },
-    {
-      "properties": {
-        "project": {
-          "properties": {
-            "store": {
-              "type": "string"
-            }
-          }
-        }
-      }
-    }
   ]
 }

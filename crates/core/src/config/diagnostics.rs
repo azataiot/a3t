@@ -43,5 +43,9 @@ pub(super) fn constraint(path: &Path, schema: &Value, error: &ValidationError<'_
             rule.unwrap_or(&Value::Null)
         ),
     };
-    Error::invalid(format!("{}: {field}: {detail}", path.display()))
+    if field.is_empty() {
+        Error::invalid(format!("{}: {detail}", path.display()))
+    } else {
+        Error::invalid(format!("{}: {field}: {detail}", path.display()))
+    }
 }

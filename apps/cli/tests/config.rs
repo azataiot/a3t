@@ -52,12 +52,17 @@ fn check_reports_constraints_without_echoing_input_values() {
     let s = Sandbox::new();
     let path = s.root.join("sample.toml");
     for (text, expected) in [
+        ("", "sample.toml: missing required field \"project\""),
         ("version=99\n[project]\nname='alpha'", "99"),
         ("version=1.0\n[project]\nname='alpha'", "integer"),
         ("version='TRACE_MARKER'\n[project]\nname='alpha'", "integer"),
         ("[project]\nname=2026-01-01", "name"),
         ("[project]\nname='TRACE_MARKER!'", "name"),
         ("[project]\nname='alpha'\nstore=7", "store"),
+        (
+            "version=1\n[project]\nname='alpha'\nstore=7",
+            "/project/store",
+        ),
         (
             "[project]\nname='alpha'\n[workflow]\nbase=2026-01-01",
             "string",
@@ -94,7 +99,7 @@ fn check_accepts_legacy_and_format_one_settings() {
     let s = Sandbox::new();
     for text in [
         "[project]\nname='alpha'\nstore='a3t'\n",
-        "version=1\n[project]\nname='alpha'\nstore=7\n[workflow]\nworktree=true\n[secrets]\nglobal=['EXAMPLE_TOKEN']\n",
+        "version=1\n[project]\nname='alpha'\nstore='a3t'\n[workflow]\nworktree=true\n[secrets]\nglobal=['EXAMPLE_TOKEN']\n",
     ] {
         write(&s.root.join("az.toml"), text);
         assert_ok(&s.az("east", &s.root, &["config", "check"]));
