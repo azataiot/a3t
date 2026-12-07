@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "az.toml project configuration",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ],
+      "description": "Required project configuration format."
+    },
+    "project": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$",
+          "not": {
+            "pattern": "[^A-Za-z0-9._-]"
+          }
+        }
+      },
+      "additionalProperties": true,
+      "required": [
+        "name"
+      ]
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "default": "direct"
+        },
+        "merge": {
+          "type": "string",
+          "default": "squash"
+        },
+        "release": {
+          "type": "string",
+          "default": "none"
+        },
+        "test": {
+          "type": "string",
+          "default": ""
+        },
+        "lint": {
+          "type": "string",
+          "default": ""
+        },
+        "check": {
+          "type": "string",
+          "default": ""
+        },
+        "excalidraw": {
+          "type": "string",
+          "description": "Defaults to the project name."
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "global": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "not": {
+              "pattern": "[^A-Z0-9_]"
+            }
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "git": {
+      "type": "object",
+      "properties": {
+        "base_branch": {
+          "type": "string",
+          "default": "main"
+        },
+        "use_worktree": {
+          "type": "boolean",
+          "default": false
+        },
+        "worktree": {
+          "type": "object",
+          "properties": {
+            "include_source": {
+              "type": "string",
+              "enum": [
+                "store",
+                "repo",
+                "none"
+              ],
+              "default": "store"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true,
+  "required": [
+    "version",
+    "project"
+  ]
+}
