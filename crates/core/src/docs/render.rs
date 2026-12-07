@@ -1,0 +1,525 @@
+use super::frontmatter::body;
+use super::questions::{QuestionBlock, extract_questions};
+use super::{Doc, FILES, asset, check_part, slugify};
+use crate::{Error, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    pub level: u8,
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedDoc {
+    pub html: String,
+    pub headings: Vec<Heading>,
+    pub questions: Vec<QuestionBlock>,
+}
+
+pub fn render(markdown: &str, docs_url: &str, doc: &Doc) -> String {
+    render_rich(markdown, docs_url, doc).html
+}
+
+// Renders a single already-stripped markdown block for diff views without
+// replacing `:::question` blocks with placeholder tokens.
+pub fn render_diff_block(block: &str, docs_url: &str, doc: &Doc) -> String {
+    render_body(block, docs_url, doc, false).html
+}
+
+fn callout_kind(first_line: &str) -> Option<(&'static str, &'static str, &str)> {
+    let trimmed = first_line.trim_start();
+    for (marker, cls, label) in [
+        ("[!NOTE]", "note", "Note"),
+        ("[!TIP]", "tip", "Tip"),
+        ("[!IMPORTANT]", "important", "Important"),
+        ("[!WARNING]", "warning", "Warning"),
+        ("[!CAUTION]", "caution", "Caution"),
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(marker) {
+            return Some((cls, label, rest.trim_start_matches([' ', '\n'])));
+        }
+    }
+    None
+}
+
+// Raw HTML in a doc is shown as text, never run: a doc can quote web
+// content, and the page must not execute it. `docs_url` is the web path of
+// the doc's scope, such as `/p/myapp/docs`.
+pub fn render_rich(markdown: &str, docs_url: &str, doc: &Doc) -> RenderedDoc {
+    render_body(body(markdown), docs_url, doc, true)
+}
+
+fn markdown_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+}
+
+fn gfm_callout_kind(kind: pulldown_cmark::BlockQuoteKind) -> (&'static str, &'static str) {
+    use pulldown_cmark::BlockQuoteKind;
+    match kind {
+        BlockQuoteKind::Note => ("note", "Note"),
+        BlockQuoteKind::Tip => ("tip", "Tip"),
+        BlockQuoteKind::Important => ("important", "Important"),
+        BlockQuoteKind::Warning => ("warning", "Warning"),
+        BlockQuoteKind::Caution => ("caution", "Caution"),
+    }
+}
+
+fn detect_inline_callout<'a>(
+    slice: &[pulldown_cmark::Event<'a>],
+) -> Option<(&'static str, &'static str, Vec<pulldown_cmark::Event<'a>>)> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    if !matches!(slice.first(), Some(Event::Start(Tag::Paragraph))) {
+        return None;
+    }
+    let mut lead = String::new();
+    let mut idx = 1;
+    while idx < slice.len() {
+        if let Event::Text(t) = &slice[idx] {
+            lead.push_str(t);
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    let (cls, label, rest) = callout_kind(&lead)?;
+    let mut body_events = Vec::new();
+    body_events.push(Event::Start(Tag::Paragraph));
+    if !rest.is_empty() {
+        body_events.push(Event::Text(rest.to_string().into()));
+    }
+    if idx < slice.len()
+        && matches!(slice[idx], Event::SoftBreak | Event::HardBreak)
+        && body_events.len() == 1
+    {
+        idx += 1;
+    }
+    if body_events.len() == 1 && matches!(slice.get(idx), Some(Event::End(TagEnd::Paragraph))) {
+        body_events.clear();
+        idx += 1;
+    }
+    body_events.extend(slice[idx..].iter().cloned());
+    Some((cls, label, body_events))
+}
+
+const MAX_CALLOUT_DEPTH: usize = 16;
+
+fn allocate_heading_id(base: &str, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn transform_events<'a>(
+    raw_events: &[pulldown_cmark::Event<'a>],
+    headings: &mut Vec<Heading>,
+    used_heading_ids: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> Vec<pulldown_cmark::Event<'a>> {
+    use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd, html};
+    use pulldown_cmark_escape::escape_html;
+
+    let mut final_events: Vec<Event<'a>> = Vec::with_capacity(raw_events.len());
+    let mut i = 0;
+
+    while i < raw_events.len() {
+        match &raw_events[i] {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let level_num = *level as u8;
+                let mut inner = Vec::new();
+                let mut plain = String::new();
+                i += 1;
+                while i < raw_events.len() {
+                    if matches!(raw_events[i], Event::End(TagEnd::Heading(_))) {
+                        i += 1;
+                        break;
+                    }
+                    match &raw_events[i] {
+                        Event::Text(t) | Event::Code(t) => plain.push_str(t),
+                        Event::SoftBreak | Event::HardBreak => plain.push(' '),
+                        _ => {}
+                    }
+                    inner.push(raw_events[i].clone());
+                    i += 1;
+                }
+                let id = allocate_heading_id(&slugify(&plain), used_heading_ids);
+                let mut inner_html = String::new();
+                html::push_html(&mut inner_html, inner.into_iter());
+                let mut open = String::new();
+                open.push_str(&format!("<h{level_num} id=\""));
+                let _ = escape_html(&mut open, &id);
+                open.push_str("\">");
+                open.push_str(&inner_html);
+                open.push_str(&format!("</h{level_num}>\n"));
+                headings.push(Heading {
+                    level: level_num,
+                    id,
+                    text: plain.trim().to_string(),
+                });
+                final_events.push(Event::Html(open.into()));
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let info = match kind {
+                    CodeBlockKind::Fenced(info) => info.to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                let mut code = String::new();
+                i += 1;
+                while i < raw_events.len() {
+                    if matches!(raw_events[i], Event::End(TagEnd::CodeBlock)) {
+                        i += 1;
+                        break;
+                    }
+                    if let Event::Text(t) = &raw_events[i] {
+                        code.push_str(t);
+                    }
+                    i += 1;
+                }
+                let block_html = crate::highlight::render_code_block(&info, &code);
+                final_events.push(Event::Html(block_html.into()));
+            }
+            Event::Start(Tag::BlockQuote(kind)) if depth < MAX_CALLOUT_DEPTH => {
+                let mut bq_depth = 1;
+                let mut end = i + 1;
+                while end < raw_events.len() && bq_depth > 0 {
+                    match raw_events[end] {
+                        Event::Start(Tag::BlockQuote(_)) => bq_depth += 1,
+                        Event::End(TagEnd::BlockQuote(_)) => bq_depth -= 1,
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                let slice = &raw_events[i + 1..end - 1];
+                let detected = if let Some(kind) = kind {
+                    let (cls, label) = gfm_callout_kind(*kind);
+                    Some((cls, label, slice.to_vec()))
+                } else {
+                    detect_inline_callout(slice)
+                };
+                if let Some((cls, label, body_events)) = detected {
+                    let transformed =
+                        transform_events(&body_events, headings, used_heading_ids, depth + 1);
+                    final_events.push(Event::Html(
+                        format!(
+                            "<div class=\"callout callout-{cls}\"><p class=\"callout-title\">{label}</p>"
+                        )
+                        .into(),
+                    ));
+                    final_events.extend(transformed);
+                    final_events.push(Event::Html("</div>\n".into()));
+                    i = end;
+                } else {
+                    final_events.push(raw_events[i].clone());
+                    i += 1;
+                }
+            }
+            _ => {
+                final_events.push(raw_events[i].clone());
+                i += 1;
+            }
+        }
+    }
+
+    final_events
+}
+
+fn render_body(
+    markdown_body: &str,
+    docs_url: &str,
+    doc: &Doc,
+    parse_questions: bool,
+) -> RenderedDoc {
+    use pulldown_cmark::{Event, Parser, Tag, html};
+
+    let (processed, questions) = if parse_questions {
+        let parsed = extract_questions(markdown_body, 0);
+        (parsed.markdown, parsed.blocks)
+    } else {
+        (markdown_body.to_string(), Vec::new())
+    };
+    let options = markdown_options();
+
+    let raw_events: Vec<Event<'_>> = Parser::new_ext(&processed, options)
+        .map(|event| match event {
+            Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let dest_url = link(safe_url(dest_url), docs_url, doc);
+                if is_external(&dest_url) {
+                    Event::Html(external_link(&dest_url, &title).into())
+                } else {
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    })
+                }
+            }
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => Event::Start(Tag::Image {
+                link_type,
+                dest_url: file_link(safe_url(dest_url), docs_url, doc),
+                title,
+                id,
+            }),
+            other => other,
+        })
+        .collect();
+
+    let mut headings = Vec::new();
+    let mut used_heading_ids = std::collections::HashSet::new();
+    let final_events = transform_events(&raw_events, &mut headings, &mut used_heading_ids, 0);
+
+    let mut out = String::new();
+    html::push_html(&mut out, final_events.into_iter());
+    RenderedDoc {
+        html: out,
+        headings,
+        questions,
+    }
+}
+
+fn is_external(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+// The parser closes the link with its own `</a>`, so only the opening tag
+// is written here, escaped as the parser escapes it.
+fn external_link(url: &str, title: &str) -> String {
+    use pulldown_cmark_escape::{escape_href, escape_html};
+    let mut out = String::from("<a href=\"");
+    let _ = escape_href(&mut out, url);
+    if !title.is_empty() {
+        out.push_str("\" title=\"");
+        let _ = escape_html(&mut out, title);
+    }
+    out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
+    out
+}
+
+// A link may lead to http, https or mail, or stay relative. Any other
+// scheme, such as `javascript:` or `data:`, becomes an empty link.
+fn safe_url(url: pulldown_cmark::CowStr<'_>) -> pulldown_cmark::CowStr<'_> {
+    let lower = url.trim().to_ascii_lowercase();
+    let scheme = lower
+        .split_once(':')
+        .map(|(s, _)| s)
+        .filter(|s| !s.contains(['/', '?', '#']));
+    match scheme {
+        None | Some("http") | Some("https") | Some("mailto") => url,
+        Some(_) => pulldown_cmark::CowStr::Borrowed("#"),
+    }
+}
+
+// The path part of a link, and its query and fragment, which a rewrite keeps.
+fn split_link(url: &str) -> Option<(&str, &str)> {
+    let (path, rest) = url.split_at(url.find(['#', '?']).unwrap_or(url.len()));
+    let relative = !path.is_empty() && !path.contains(':') && !path.starts_with('/');
+    relative.then_some((path, rest))
+}
+
+// A link to `other.md` or `other/index.md`, from any folder, opens the doc
+// `other` in the same scope, so links written for an editor also work on the web.
+pub(super) fn doc_link<'a>(
+    url: pulldown_cmark::CowStr<'a>,
+    docs_url: &str,
+) -> pulldown_cmark::CowStr<'a> {
+    let Some((path, rest)) = split_link(&url) else {
+        return url;
+    };
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let target = match parts.as_slice() {
+        [.., parent, "index.md"] if check_part(parent).is_ok() => Some(*parent),
+        [.., leaf] => leaf.strip_suffix(".md").filter(|n| check_part(n).is_ok()),
+        [] => None,
+    };
+    match target {
+        Some(name) => format!("{docs_url}/{name}{rest}").into(),
+        None => url,
+    }
+}
+
+// A relative link to a file of this doc's folder opens that file. The page
+// address has no trailing slash, so the browser would resolve it from the
+// docs folder instead. Any other relative link keeps that meaning.
+fn link<'a>(
+    url: pulldown_cmark::CowStr<'a>,
+    docs_url: &str,
+    doc: &Doc,
+) -> pulldown_cmark::CowStr<'a> {
+    let local = split_link(&url).is_some_and(|(path, _)| {
+        let rel = path.strip_prefix("./").unwrap_or(path);
+        percent_encoding::percent_decode_str(rel)
+            .decode_utf8()
+            .is_ok_and(|name| asset(doc, &name).is_ok())
+    });
+    if local {
+        file_link(url, docs_url, doc)
+    } else {
+        doc_link(url, docs_url)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkIdentity {
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+    len: u64,
+}
+
+impl LinkIdentity {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            len: meta.len(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct MarkdownLinkCache {
+    entries: BTreeMap<PathBuf, CachedLinks>,
+}
+
+#[derive(Clone)]
+pub struct CachedLinks {
+    identity: LinkIdentity,
+    destinations: std::sync::Arc<[(bool, String)]>,
+}
+
+impl CachedLinks {
+    pub fn resolve(&self, doc: &Doc, scope: &str) -> Vec<String> {
+        self.destinations
+            .iter()
+            .map(|(image, target)| {
+                let url = target.as_str().into();
+                if *image {
+                    file_link(url, scope, doc)
+                } else {
+                    link(url, scope, doc)
+                }
+            })
+            .map(|url| url.into_string())
+            .collect()
+    }
+}
+
+impl MarkdownLinkCache {
+    pub fn retain(&mut self, mut present: impl FnMut(&Path) -> bool) {
+        self.entries.retain(|path, _| present(path));
+    }
+
+    pub fn identity(doc: &Doc) -> Result<LinkIdentity> {
+        let meta = std::fs::symlink_metadata(&doc.path).map_err(|e| Error::io(&doc.path, e))?;
+        if meta.file_type().is_symlink() {
+            return Err(Error::new("the doc is a symlink"));
+        }
+        Ok(LinkIdentity::from_meta(&meta))
+    }
+
+    pub fn parse(doc: &Doc) -> Result<CachedLinks> {
+        use pulldown_cmark::{Event, Parser, Tag};
+        use std::io::Read;
+        if std::fs::symlink_metadata(&doc.path)
+            .map_err(|e| Error::io(&doc.path, e))?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(Error::new("the doc is a symlink"));
+        }
+        let mut file = std::fs::File::open(&doc.path).map_err(|e| Error::io(&doc.path, e))?;
+        let meta = file.metadata().map_err(|e| Error::io(&doc.path, e))?;
+        let identity = LinkIdentity::from_meta(&meta);
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .map_err(|e| Error::io(&doc.path, e))?;
+        let destinations: std::collections::BTreeSet<(bool, String)> =
+            Parser::new_ext(body(&text), markdown_options())
+                .filter_map(|event| match event {
+                    Event::Start(Tag::Link { dest_url, .. }) => {
+                        Some((false, safe_url(dest_url).into_string()))
+                    }
+                    Event::Start(Tag::Image { dest_url, .. }) => {
+                        Some((true, safe_url(dest_url).into_string()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        Ok(CachedLinks {
+            identity,
+            destinations: destinations.into_iter().collect(),
+        })
+    }
+
+    pub fn get(&self, path: &Path, identity: LinkIdentity) -> Option<CachedLinks> {
+        self.entries
+            .get(path)
+            .filter(|entry| entry.identity == identity)
+            .cloned()
+    }
+
+    pub fn insert(&mut self, path: PathBuf, entry: CachedLinks) {
+        self.entries.insert(path, entry);
+    }
+
+    pub fn links(&mut self, doc: &Doc, scope: &str) -> Result<Vec<String>> {
+        let identity = Self::identity(doc)?;
+        let entry = match self.get(&doc.path, identity) {
+            Some(entry) => entry,
+            None => {
+                let parsed = Self::parse(doc)?;
+                self.insert(doc.path.clone(), parsed.clone());
+                parsed
+            }
+        };
+        Ok(entry.resolve(doc, scope))
+    }
+}
+
+fn file_link<'a>(
+    url: pulldown_cmark::CowStr<'a>,
+    docs_url: &str,
+    doc: &Doc,
+) -> pulldown_cmark::CowStr<'a> {
+    match split_link(&url) {
+        Some((path, rest)) => format!(
+            "{docs_url}/{}/{FILES}/{}{rest}",
+            doc.name,
+            path.trim_start_matches("./")
+        )
+        .into(),
+        _ => url,
+    }
+}
