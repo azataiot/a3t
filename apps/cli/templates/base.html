@@ -14,7 +14,7 @@
 <nav class="crumbs" aria-label="Breadcrumb">
 {%- for c in layout.crumbs %}
 {%- if !loop.first %}<span class="sep" aria-hidden="true">›</span>{% endif %}
-{%- if let Some(href) = c.href %}<a href="{{ href }}">{{ c.label }}</a>{% else %}<span class="here" aria-current="page">{{ c.label }}</span>{% endif %}
+{%- if let Some(href) = c.href %}<a href="{{ href }}">{{ c.label }}</a>{% else %}<span class="here" aria-current="page" dir="auto">{{ c.label }}</span>{% endif %}
 {%- endfor %}
 </nav>
 <div class="top-end">
@@ -45,7 +45,7 @@
 {% block content %}{% endblock %}
 </main>
 <dialog id="a3t_find" class="find" aria-label="Search docs">
-<input id="a3t_find-q" type="text" enterkeyhint="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
+<input id="a3t_find-q" type="text" dir="auto" enterkeyhint="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
 <ul id="a3t_find-list" class="find-list" role="listbox" aria-label="Results"></ul>
 <p class="find-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></p>
 </dialog>
@@ -69,9 +69,9 @@
 <input type="hidden" name="nth" value="1">
 <input type="hidden" name="section" value="">
 <input type="hidden" name="intent" value="">
-<blockquote class="quote"></blockquote>
+<blockquote class="quote" dir="auto"></blockquote>
 <label for="a3t_card-body">Comment</label>
-<textarea id="a3t_card-body" name="body" rows="3" required placeholder="What should change?"></textarea>
+<textarea id="a3t_card-body" name="body" dir="auto" rows="3" required placeholder="What should change?"></textarea>
 <p class="card-error" role="alert" hidden></p>
 <div class="card-actions"><span class="hint">⌘ Enter sends</span><button type="button" class="quiet" data-card="cancel">Cancel</button><button type="submit">Comment</button></div>
 </form>

@@ -1,3 +1,22 @@
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./noto-naskh-arabic-v44.woff2") format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}
+
+@font-face {
+  font-family: "Noto Sans Arabic";
+  font-style: normal;
+  font-weight: 400 700;
+  font-stretch: 100%;
+  font-display: swap;
+  src: url("./noto-sans-arabic-v33.woff2") format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}
+
 :root {
   --page: 1120px;
   color-scheme: light;
@@ -21,9 +40,9 @@
   --ok-bg: #e2f4e8;
   --no: #a3262c;
   --no-bg: #fce8e7;
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
-  --serif: "Iowan Old Style", "Charter", "Palatino Linotype", Palatino, Georgia, serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: "Noto Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  --serif: "Noto Naskh Arabic", "Iowan Old Style", "Charter", "Palatino Linotype", Palatino, Georgia, serif;
+  --mono: "Noto Sans Arabic", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --radius: 12px;
   --shadow: 0 1px 2px rgba(22, 24, 29, 0.04), 0 1px 1px rgba(22, 24, 29, 0.03);
 }
@@ -333,16 +352,17 @@ code {
 .prose h2 { font-size: 21px; font-weight: 650; margin: 1.9em 0 0.5em; }
 .prose h3 { font-size: 17px; font-weight: 650; margin: 1.6em 0 0.4em; }
 .prose p, .prose ul, .prose ol { margin: 0.85em 0; }
-.prose ul, .prose ol { padding-left: 1.3em; }
+.prose ul, .prose ol { padding-inline-start: 1.3em; }
 .prose li { margin: 0.3em 0; }
-.prose li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1.3em; }
-.prose li > input[type="checkbox"] { width: 1em; height: 1em; margin: 0 0.5em 0 0; vertical-align: -0.1em; accent-color: var(--ok); }
+.prose li:has(> input[type="checkbox"]) { list-style: none; margin-inline-start: -1.3em; }
+.prose li > input[type="checkbox"] { width: 1em; height: 1em; margin-block: 0; margin-inline: 0 0.5em; vertical-align: -0.1em; accent-color: var(--ok); }
 .prose a { text-decoration: underline; text-decoration-color: rgba(59, 80, 224, 0.35); text-underline-offset: 3px; }
 .prose strong { color: var(--ink); }
 .prose blockquote {
   margin: 1.2em 0;
-  padding: 2px 0 2px 16px;
-  border-left: 3px solid var(--line);
+  padding-block: 2px;
+  padding-inline: 16px 0;
+  border-inline-start: 3px solid var(--line);
   color: var(--muted);
 }
 .prose pre {
@@ -352,6 +372,8 @@ code {
   border: 1px solid var(--line);
   border-radius: 10px;
   overflow-x: auto;
+  direction: ltr;
+  text-align: left;
   font-size: 13.5px;
   line-height: 1.55;
 }
@@ -363,7 +385,7 @@ code {
   margin: 1.2em 0;
   font: 14px/1.5 var(--sans);
 }
-.prose th, .prose td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.prose th, .prose td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
 .prose th { background: var(--sunk); font-weight: 600; color: var(--ink); }
 .prose img { max-width: 100%; height: auto; border-radius: 8px; }
 .prose hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
@@ -420,9 +442,10 @@ code {
 .quote {
   margin: 10px 0 0;
   padding: 6px 12px;
-  border-left: 3px solid #c9cff8;
+  border-inline-start: 3px solid #c9cff8;
   background: #f7f8fe;
-  border-radius: 0 8px 8px 0;
+  border-start-end-radius: 8px;
+  border-end-end-radius: 8px;
   font: italic 15px/1.55 var(--serif);
   color: var(--ink-2);
   overflow-wrap: anywhere;
@@ -868,7 +891,7 @@ body.hide-resolved .thread.is-closed { display: none; }
 .cb-btn:hover { background: rgba(255, 255, 255, 0.14); }
 .cb-primary { background: var(--accent); color: #fff; }
 .cb-primary:hover { background: var(--accent-ink); }
-.quote.is-strike { text-decoration: line-through; border-left-color: var(--no); background: #fef5f5; }
+.quote.is-strike { text-decoration: line-through; border-inline-start-color: var(--no); background: #fef5f5; }
 
 /* Thread interactive controls */
 .thread-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -948,22 +971,22 @@ body.hide-resolved .thread.is-closed { display: none; }
 .patch-view { min-width: 0; font: 14px/1.5 var(--mono); }
 /* Heading hover anchor */
 .prose h1, .prose h2, .prose h3, .prose h4 { position: relative; scroll-margin-top: 72px; }
-.h-anchor { margin-left: 8px; opacity: 0; color: var(--faint); font-weight: 500; text-decoration: none; transition: opacity 0.12s ease; }
+.h-anchor { margin-inline-start: 8px; opacity: 0; color: var(--faint); font-weight: 500; text-decoration: none; transition: opacity 0.12s ease; }
 .prose h1:hover .h-anchor, .prose h2:hover .h-anchor, .prose h3:hover .h-anchor, .prose h4:hover .h-anchor, .h-anchor:focus { opacity: 1; color: var(--accent); }
 
 /* GFM Callout boxes */
-.callout { margin: 1.2em 0; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--line); border-left-width: 4px; background: var(--surface); font-family: var(--sans); font-size: 15px; line-height: 1.55; }
+.callout { margin: 1.2em 0; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--line); border-inline-start-width: 4px; background: var(--surface); font-family: var(--sans); font-size: 15px; line-height: 1.55; }
 .callout-title { margin: 0 0 4px; font: 700 12px/1.2 var(--sans); text-transform: uppercase; letter-spacing: 0.06em; }
 .callout > p:last-child { margin-bottom: 0; }
-.callout-note { border-left-color: var(--accent); background: #f6f7fe; }
+.callout-note { border-inline-start-color: var(--accent); background: #f6f7fe; }
 .callout-note .callout-title { color: var(--accent-ink); }
-.callout-tip { border-left-color: var(--ok); background: #f2fbf5; }
+.callout-tip { border-inline-start-color: var(--ok); background: #f2fbf5; }
 .callout-tip .callout-title { color: var(--ok); }
-.callout-important { border-left-color: #6b3fc4; background: #f8f5fe; }
+.callout-important { border-inline-start-color: #6b3fc4; background: #f8f5fe; }
 .callout-important .callout-title { color: #6b3fc4; }
-.callout-warning { border-left-color: var(--attn-dot); background: #fffaf0; }
+.callout-warning { border-inline-start-color: var(--attn-dot); background: #fffaf0; }
 .callout-warning .callout-title { color: var(--attn); }
-.callout-caution { border-left-color: var(--no); background: #fef5f5; }
+.callout-caution { border-inline-start-color: var(--no); background: #fef5f5; }
 .callout-caution .callout-title { color: var(--no); }
 
 /* Interactive :::question decision cards */
@@ -1281,3 +1304,38 @@ del.diff-del { background: #fad4d2; color: #7e191e; border-radius: 3px; padding:
 .revision-list { padding: 0; margin: 0; list-style: none; }
 .revision-list a { display: flex; justify-content: space-between; gap: 8px; padding: 7px 3px; border-top: 1px solid var(--line); }
 .revision-list time { color: var(--muted); font-size: 12px; }
+
+/* RTL and Arabic-script (Uyghur) typography */
+:dir(rtl) { letter-spacing: 0; }
+.prose :dir(rtl) { line-height: 1.85; }
+.prose :dir(rtl) code { direction: ltr; unicode-bidi: isolate; }
+.prose li:has(> :first-child:dir(rtl)),
+.prose :is(ul, ol):has(> li:first-child:dir(rtl), > li:first-child > :first-child:dir(rtl)),
+.prose blockquote:has(> :first-child:dir(rtl)),
+.prose .callout:has(> :nth-child(2):dir(rtl), > :nth-child(2) > :first-child:dir(rtl)),
+.prose table:has(th:first-child:dir(rtl), td:first-child:dir(rtl)) {
+  direction: rtl;
+}
+.doc-center .prose > :is(p, h1, h2, h3, h4, h5, h6):dir(rtl),
+.doc-center .prose > :is(ul, ol):has(> li:first-child:dir(rtl), > li:first-child > :first-child:dir(rtl)),
+.doc-center .prose > blockquote:has(> :first-child:dir(rtl)),
+.doc-center .prose .callout > p:dir(rtl) {
+  margin-left: auto;
+}
+.doc-center .prose > table:has(th:first-child:dir(rtl), td:first-child:dir(rtl)) {
+  width: fit-content;
+  max-width: 100%;
+  margin-left: auto;
+}
+.prose :is(h1, h2, h3, h4, h5, h6):dir(rtl),
+.prose :is(h1, h2, h3, h4, h5, h6).has-arabic,
+.doc-center .prose h1:dir(rtl),
+.doc-center .prose h1.has-arabic,
+.head h1:dir(rtl) {
+  letter-spacing: 0;
+  line-height: 1.45;
+}
+.quote:dir(rtl) {
+  font-style: normal;
+  line-height: 1.75;
+}

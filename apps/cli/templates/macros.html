@@ -4,7 +4,7 @@
 <li{% if !r.reason_kind.is_empty() %} data-reason="{{ r.reason_kind }}"{% endif %}><a class="row" data-ui-key="doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}" href="{{ r.href }}">
 <span class="kind {{ r.kind.class }}" title="{{ r.kind.label }}" aria-hidden="true">{{ r.kind.letter }}</span>
 <span class="row-main">
-<span class="row-title">{{ r.title }}</span>
+<span class="row-title" dir="auto">{{ r.title }}</span>
 <span class="row-meta">
 {%- if let Some(reason) = r.reason %}<span class="badge attn">{{ reason }}</span>{% else %}{% if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% endif %}
 {%- if r.linked %}<span class="badge linked">linked</span>{% endif %}

@@ -163,7 +163,11 @@ fn transform_events<'a>(
                 let mut open = String::new();
                 open.push_str(&format!("<h{level_num} id=\""));
                 let _ = escape_html(&mut open, &id);
-                open.push_str("\">");
+                open.push_str("\" dir=\"auto\"");
+                if has_arabic_script(&plain) {
+                    open.push_str(" class=\"has-arabic\"");
+                }
+                open.push('>');
                 open.push_str(&inner_html);
                 open.push_str(&format!("</h{level_num}>\n"));
                 headings.push(Heading {
@@ -297,10 +301,93 @@ fn render_body(
     let mut out = String::new();
     html::push_html(&mut out, final_events.into_iter());
     RenderedDoc {
-        html: out,
+        html: add_dir_auto(&out),
         headings,
         questions,
     }
+}
+
+fn has_arabic_script(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0600..=0x06FF
+                | 0x0750..=0x077F
+                | 0x0870..=0x08FF
+                | 0xFB50..=0xFDFF
+                | 0xFE70..=0xFEFF
+        )
+    })
+}
+
+fn is_bidi_block_tag(name: &str) -> bool {
+    matches!(name, "p" | "li" | "th" | "td")
+}
+
+// Adds `dir="auto"` to rendered Markdown block tags so RTL scripts such as
+// Uyghur align and flow right-to-left while LTR blocks stay left-to-right.
+// User-authored HTML is escaped before this pass, so every `<...>` is a tag
+// emitted by the Markdown renderer.
+fn add_dir_auto(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len() + html.len() / 8);
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let Some(rel_lt) = html[pos..].find('<') else {
+            out.push_str(&html[pos..]);
+            break;
+        };
+        let lt = pos + rel_lt;
+        out.push_str(&html[pos..lt]);
+
+        let mut i = lt + 1;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                None if b == b'>' => break,
+                None => {}
+            }
+            i += 1;
+        }
+        if i >= bytes.len() {
+            out.push_str(&html[lt..]);
+            break;
+        }
+        let gt = i;
+        let tag = &html[lt + 1..gt];
+        let name_end = tag
+            .bytes()
+            .position(|b| !b.is_ascii_alphabetic())
+            .unwrap_or(tag.len());
+        let name = &tag[..name_end];
+        let attrs = &tag[name_end..];
+        let valid_boundary =
+            attrs.is_empty() || attrs.starts_with(|c: char| c.is_ascii_whitespace() || c == '/');
+        if valid_boundary
+            && is_bidi_block_tag(name)
+            && !attrs.contains("dir=")
+            && !attrs.contains("class=\"callout-title\"")
+        {
+            out.push('<');
+            out.push_str(name);
+            if let Some(before_slash) = attrs.strip_suffix('/') {
+                out.push_str(before_slash);
+                out.push_str(" dir=\"auto\"/");
+            } else {
+                out.push_str(attrs);
+                out.push_str(" dir=\"auto\"");
+            }
+            out.push('>');
+        } else {
+            out.push_str(&html[lt..=gt]);
+        }
+        pos = gt + 1;
+    }
+    out
 }
 
 fn is_external(url: &str) -> bool {

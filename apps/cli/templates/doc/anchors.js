@@ -366,6 +366,7 @@ export function createAnchors(doc) {
     peek.appendChild(top);
     var p = document.createElement("p");
     p.className = "m-body";
+    p.dir = "auto";
     p.textContent = t.body;
     peek.appendChild(p);
     var link = document.createElement("a");

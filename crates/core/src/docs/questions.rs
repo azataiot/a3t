@@ -318,7 +318,7 @@ pub fn render_questions_into_html(
         card.push_str(&format!("Question {} of {}", idx + 1, questions.len()));
         card.push_str("</span></div>");
         if let Some(a) = answer {
-            card.push_str("<details><summary><strong>");
+            card.push_str("<details><summary dir=\"auto\"><strong>");
             let _ = escape_html(&mut card, &q.prompt);
             card.push_str("</strong> &middot; ");
             let _ = escape_html(&mut card, &a.choices.join(", "));
@@ -328,7 +328,7 @@ pub fn render_questions_into_html(
             }
             card.push_str(" <span class=\"q-edit\">Edit answer</span></summary>");
         }
-        card.push_str("<fieldset><legend class=\"q-prompt\">");
+        card.push_str("<fieldset><legend class=\"q-prompt\" dir=\"auto\">");
         let _ = escape_html(&mut card, &q.prompt);
         card.push_str("</legend>");
         if !q.options.is_empty() {
@@ -347,7 +347,7 @@ pub fn render_questions_into_html(
                 if checked {
                     card.push_str(" checked");
                 }
-                card.push_str("><span class=\"q-opt-label\">");
+                card.push_str("><span class=\"q-opt-label\" dir=\"auto\">");
                 let _ = escape_html(&mut card, &opt.label);
                 card.push_str("</span>");
                 if opt.recommended {
@@ -364,14 +364,14 @@ pub fn render_questions_into_html(
             }
             card.push_str("><span id=\"a3t_custom-label-");
             card.push_str(&q.key);
-            card.push_str("\">Write my own answer</span></label><input class=\"q-custom-text\" type=\"text\" name=\"custom_choice\" aria-labelledby=\"a3t_custom-label-");
+            card.push_str("\">Write my own answer</span></label><input class=\"q-custom-text\" type=\"text\" dir=\"auto\" name=\"custom_choice\" aria-labelledby=\"a3t_custom-label-");
             card.push_str(&q.key);
             card.push_str("\" value=\"");
             let _ = escape_html(&mut card, custom.unwrap_or_default());
             card.push_str("\"></div>");
             card.push_str("</div>");
         }
-        card.push_str("<div class=\"q-foot\"><input class=\"q-note\" type=\"text\" aria-label=\"Optional note\" name=\"note\" placeholder=\"");
+        card.push_str("<div class=\"q-foot\"><input class=\"q-note\" type=\"text\" dir=\"auto\" aria-label=\"Optional note\" name=\"note\" placeholder=\"");
         card.push_str(if !q.options.is_empty() {
             "Optional note"
         } else {
@@ -404,8 +404,13 @@ pub fn render_questions_into_html(
         }
         card.push_str("</form>");
 
-        let token = format!("<p>{}</p>", question_token(idx));
-        out = out.replacen(&token, &card, 1);
+        let dir_token = format!("<p dir=\"auto\">{}</p>", question_token(idx));
+        if out.contains(&dir_token) {
+            out = out.replacen(&dir_token, &card, 1);
+        } else {
+            let plain_token = format!("<p>{}</p>", question_token(idx));
+            out = out.replacen(&plain_token, &card, 1);
+        }
     }
     out
 }

@@ -197,7 +197,10 @@ fn a_doc_renders_headings_tables_and_mermaid() {
     let server = serve(&s, "alpha");
     let (code, html) = get(&server, "/p/myapp/docs/plan-x");
     assert_eq!(code, 200);
-    assert!(html.contains("<h1 id=\"heading\">Heading</h1>"), "{html}");
+    assert!(
+        html.contains("<h1 id=\"heading\" dir=\"auto\">Heading</h1>"),
+        "{html}"
+    );
     assert!(html.contains("<table>"));
     assert!(html.contains("language-mermaid"));
     assert!(html.contains("/assets/mermaid-11.17.2.min.js"), "{html}");
@@ -755,9 +758,15 @@ fn a_sheet_shows_every_cell_intact_and_cannot_be_written_on_the_web() {
     let server = serve(&s, "alpha");
     let (code, html) = get(&server, "/p/myapp/sheets/runs");
     assert_eq!(code, 200);
-    assert!(html.contains("<td>Smith, J</td>"), "{html}");
-    assert!(html.contains("<td>said &#34;hi&#34;</td>"), "{html}");
-    assert!(html.contains("<td>line one\nline two</td>"), "{html}");
+    assert!(html.contains("<td dir=\"auto\">Smith, J</td>"), "{html}");
+    assert!(
+        html.contains("<td dir=\"auto\">said &#34;hi&#34;</td>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<td dir=\"auto\">line one\nline two</td>"),
+        "{html}"
+    );
     assert!(html.contains("?tab=second"));
     let (_, second) = get(&server, "/p/myapp/sheets/runs?tab=second");
     assert!(second.contains("&#60;script&#62;alert(1)&#60;/script&#62;"));
@@ -2816,7 +2825,9 @@ fn a_doc_page_offers_a_comment_card_at_the_selection_and_keeps_the_form() {
     assert_eq!((first, again), (303, 303));
     let (_, after) = get(&server, "/p/myapp/docs/plan-x");
     assert_eq!(
-        after.matches("<p class=\"say\">why</p>").count(),
+        after
+            .matches("<p class=\"say\" dir=\"auto\">why</p>")
+            .count(),
         1,
         "{after}"
     );
@@ -5169,4 +5180,77 @@ fn pages_use_hashed_immutable_assets_without_inline_scripts_and_expose_aria_labe
     assert!(combined.contains("AbortController"));
     assert!(combined.contains("applyFetchedPage"));
     assert!(combined.contains("inFlightMutations"));
+}
+
+#[test]
+fn uyghur_docs_serve_bundled_fonts_and_dir_auto() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    write(
+        &home.join("projects/myapp/docs/uyghur/index.md"),
+        "---\ntitle: ئۇيغۇرچە ھۆججەت\ntype: note\nstatus: draft\n---\n\n# ئۇيغۇرچە تېما\n\nبۇ بىر ئۇيغۇرچە جۈملە.\n\n- بىرىنچى\n- ئىككىنچى\n\n> نەقىل سۆز\n\n| تۈر | قىممەت |\n| --- | --- |\n| ئاتى | ئۇيغۇرچە |\n",
+    );
+    let server = serve(&s, "alpha");
+
+    let (code, html) = get(&server, "/p/myapp/docs/uyghur");
+    assert_eq!(code, 200);
+    assert!(
+        html.contains("<h1 id=\"section\" dir=\"auto\" class=\"has-arabic\">ئۇيغۇرچە تېما</h1>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p dir=\"auto\">بۇ بىر ئۇيغۇرچە جۈملە.</p>"),
+        "{html}"
+    );
+    assert!(html.contains("<li dir=\"auto\">بىرىنچى</li>"), "{html}");
+    assert!(html.contains("<th dir=\"auto\">تۈر</th>"), "{html}");
+    assert!(html.contains("<td dir=\"auto\">ئۇيغۇرچە</td>"), "{html}");
+    assert!(!html.contains("fonts.googleapis.com"), "{html}");
+    assert!(!html.contains("fonts.gstatic.com"), "{html}");
+
+    let style_href = asset_href(&html, "/assets/style-");
+    let (css_code, _, css) = fetch(&server, &style_href);
+    assert_eq!(css_code, 200);
+    assert!(css.contains("font-family: \"Noto Naskh Arabic\""), "{css}");
+    assert!(css.contains("font-family: \"Noto Sans Arabic\""), "{css}");
+    assert!(css.contains("unicode-range: U+0600-06FF"), "{css}");
+    assert!(!css.contains("fonts.googleapis.com"), "{css}");
+    assert!(!css.contains("fonts.gstatic.com"), "{css}");
+
+    let naskh_href = asset_href(&css, "/assets/noto-naskh-arabic-v44-");
+    let sans_href = asset_href(&css, "/assets/noto-sans-arabic-v33-");
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    for href in [naskh_href, sans_href] {
+        let mut resp = agent
+            .get(&format!("{}{href}", server.base))
+            .header("Accept-Encoding", "gzip")
+            .call()
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{href}");
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("font/woff2"),
+            "{href}"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=31536000, immutable"),
+            "{href}"
+        );
+        assert!(
+            resp.headers().get("content-encoding").is_none(),
+            "woff2 must not be double-compressed: {href}"
+        );
+        let bytes = resp.body_mut().read_to_vec().unwrap();
+        assert!(bytes.starts_with(b"wOF2"), "invalid woff2 magic: {href}");
+    }
 }

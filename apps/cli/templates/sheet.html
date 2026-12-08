@@ -2,7 +2,7 @@
 {% block main_class %} class="wide"{% endblock %}
 {% block content %}
 <div class="head" data-ui-sheet-tab="{{ tab }}">
-<h1>{{ title }}</h1>
+<h1 dir="auto">{{ title }}</h1>
 <p class="sub">{{ rows.len() }} {% if rows.len() == 1 %}row{% else %}rows{% endif %}{% if !tabs.is_empty() %} · tab {{ tab }}{% endif %} · read only</p>
 </div>
 {% if tabs.len() > 1 %}
@@ -13,9 +13,9 @@
 {% else %}
 <div class="frame" tabindex="0" role="region" aria-label="{{ title }}, tab {{ tab }}">
 <table class="grid">
-<thead><tr>{% for h in head %}{% if h.num %}<th class="num">{{ h.text }}</th>{% else %}<th>{{ h.text }}</th>{% endif %}{% endfor %}</tr></thead>
+<thead><tr>{% for h in head %}{% if h.num %}<th class="num">{{ h.text }}</th>{% else %}<th dir="auto">{{ h.text }}</th>{% endif %}{% endfor %}</tr></thead>
 <tbody>
-{% for r in rows %}<tr>{% for c in r %}{% if c.num %}<td class="num">{{ c.text }}</td>{% else %}<td>{{ c.text }}</td>{% endif %}{% endfor %}</tr>
+{% for r in rows %}<tr>{% for c in r %}{% if c.num %}<td class="num">{{ c.text }}</td>{% else %}<td dir="auto">{{ c.text }}</td>{% endif %}{% endfor %}</tr>
 {% endfor %}
 </tbody>
 </table>

@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 const CSS_TYPE: &str = "text/css; charset=utf-8";
 const JS_TYPE: &str = "text/javascript; charset=utf-8";
+const WOFF2_TYPE: &str = "font/woff2";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 pub(crate) struct StaticAsset {
@@ -47,6 +48,44 @@ impl StaticAsset {
 
     fn new(name: &str, ext: &str, content_type: &'static str, raw: &'static str) -> Self {
         Self::from_bytes(name, ext, content_type, Cow::Borrowed(raw.as_bytes()))
+    }
+
+    // Already-compressed binary assets such as WOFF2 fonts are served as-is
+    // with no extra gzip pass.
+    fn precompressed(
+        name: &str,
+        ext: &str,
+        content_type: &'static str,
+        raw: &'static [u8],
+    ) -> Self {
+        let digest = Sha256::digest(raw);
+        let mut hash = String::with_capacity(12);
+        for byte in &digest[..6] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hash, "{byte:02x}");
+        }
+        Self {
+            href: format!("/assets/{name}-{hash}.{ext}"),
+            content_type,
+            raw: Cow::Borrowed(raw),
+            gzip: Vec::new(),
+        }
+    }
+
+    fn css_with_assets(name: &str, source: &'static str, assets: &[(&str, &StaticAsset)]) -> Self {
+        if assets.is_empty() {
+            return Self::new(name, "css", CSS_TYPE, source);
+        }
+        let mut rewritten = source.to_string();
+        for (spec, target) in assets {
+            let from = format!("url(\"{spec}\")");
+            assert!(
+                rewritten.contains(&from),
+                "missing asset {spec:?} in static CSS {name}"
+            );
+            rewritten = rewritten.replace(&from, &format!("url(\"{}\")", target.href));
+        }
+        Self::from_bytes(name, "css", CSS_TYPE, Cow::Owned(rewritten.into_bytes()))
     }
 
     // Rewrites relative ES module import specifiers to their content-hashed
@@ -151,12 +190,32 @@ pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     allowed
 }
 
+pub(crate) static NOTO_NASKH_ARABIC: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::precompressed(
+        "noto-naskh-arabic-v44",
+        "woff2",
+        WOFF2_TYPE,
+        include_bytes!("../assets/noto-naskh-arabic-v44.woff2"),
+    )
+});
+
+pub(crate) static NOTO_SANS_ARABIC: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::precompressed(
+        "noto-sans-arabic-v33",
+        "woff2",
+        WOFF2_TYPE,
+        include_bytes!("../assets/noto-sans-arabic-v33.woff2"),
+    )
+});
+
 pub(crate) static STYLE: LazyLock<StaticAsset> = LazyLock::new(|| {
-    StaticAsset::new(
+    StaticAsset::css_with_assets(
         "style",
-        "css",
-        CSS_TYPE,
         include_str!("../templates/style.css"),
+        &[
+            ("./noto-naskh-arabic-v44.woff2", &NOTO_NASKH_ARABIC),
+            ("./noto-sans-arabic-v33.woff2", &NOTO_SANS_ARABIC),
+        ],
     )
 });
 
@@ -245,8 +304,10 @@ pub(crate) static DOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 12] {
+pub(crate) fn all() -> [&'static StaticAsset; 14] {
     [
+        &NOTO_NASKH_ARABIC,
+        &NOTO_SANS_ARABIC,
         &STYLE,
         &BASE_JS,
         &UI_FEEDBACK_JS,
@@ -308,8 +369,24 @@ mod tests {
                 asset.href
             );
             assert!(!asset.raw.is_empty(), "{}", asset.href);
-            assert!(!asset.gzip.is_empty(), "{}", asset.href);
+            if asset.content_type == WOFF2_TYPE {
+                assert!(asset.gzip.is_empty(), "{}", asset.href);
+                assert!(asset.raw.starts_with(b"wOF2"), "{}", asset.href);
+            } else {
+                assert!(!asset.gzip.is_empty(), "{}", asset.href);
+            }
         }
+
+        let style_text = std::str::from_utf8(&STYLE.raw).unwrap();
+        for bad in ["url(\"./", "url('./", "url(\"../", "url('../"] {
+            assert!(
+                !style_text.contains(bad),
+                "unrewritten relative url in {}",
+                STYLE.href
+            );
+        }
+        assert!(style_text.contains(&format!("url(\"{}\")", NOTO_NASKH_ARABIC.href)));
+        assert!(style_text.contains(&format!("url(\"{}\")", NOTO_SANS_ARABIC.href)));
 
         for asset in assets {
             if asset.content_type != JS_TYPE {
