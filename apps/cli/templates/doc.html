@@ -60,7 +60,7 @@
 <div class="toc-bars">
 {% for h in headings %}<a href="#{{ h.id }}" class="toc-bar toc-l{{ h.level }}" data-heading-id="{{ h.id }}"><span class="toc-line" aria-hidden="true"></span><span class="sr-only">{{ h.text }}</span></a>
 {% endfor %}</div>
-<div class="toc-card" id="a3t_toc-card" aria-hidden="true" hidden><strong class="toc-card-title"></strong><span class="toc-card-text"></span></div>
+<div class="toc-card" id="a3t_toc-card" aria-hidden="true" hidden><strong class="toc-card-title" dir="auto"></strong><span class="toc-card-text" dir="auto"></span></div>
 </nav>
 {% endif %}
 <div class="doc-center">
@@ -94,7 +94,7 @@
 <div id="a3t_diff-view" class="diff-view" hidden></div>
 
 <div id="a3t_doc-body-wrap"{% if preview.is_some() %} hidden{% endif %}>
-{% if !has_heading %}<div class="prose"><h1>{{ title }}</h1></div>{% endif %}
+{% if !has_heading %}<div class="prose"><h1 dir="auto">{{ title }}</h1></div>{% endif %}
 <article id="a3t_doc" class="prose"
   data-doc-url="{{ doc_url }}"
   data-blob="{{ blob }}"
@@ -152,7 +152,7 @@
 {% if let Some(w) = r.when %}<time class="round-when" title="{{ w.full }}">{{ w.short }}</time>{% endif %}
 </div>
 <p class="round-meta">{{ r.comment_count }} {% if r.comment_count == 1 %}comment{% else %}comments{% endif %}{% if r.answered %} · answered{% else %} · open{% endif %}</p>
-{% if !r.note.is_empty() %}<p class="round-note">{{ r.note }}</p>{% endif %}
+{% if !r.note.is_empty() %}<p class="round-note" dir="auto">{{ r.note }}</p>{% endif %}
 {% if !r.blob.is_empty() && r.blob != blob %}
 <button type="button" class="round-diff-btn" data-diff-blob="{{ r.blob }}" data-diff-round="{{ r.number }}">Diff vs current</button>
 {% endif %}
@@ -201,15 +201,15 @@
 <span class="badge draft orphan-badge" data-orphan-badge hidden>orphan</span>
 </div>
 </div>
-{% if !t.quote.is_empty() %}<blockquote class="quote{% if t.intent == "delete" %} is-strike{% endif %}">{{ t.quote }}</blockquote>{% endif %}
+{% if !t.quote.is_empty() %}<blockquote class="quote{% if t.intent == "delete" %} is-strike{% endif %}" dir="auto">{{ t.quote }}</blockquote>{% endif %}
 {% if let Some((href, label)) = t.target_link %}<p><a href="{{ href }}">{{ label }}</a></p>{% endif %}
-<p class="say">{{ t.body }}</p>
+<p class="say" dir="auto">{{ t.body }}</p>
 {% if !t.replies.is_empty() %}
 <div class="replies">
 {% for r in t.replies %}
 <div class="reply">
 {% call m::who(r.who, r.when) %}{% endcall %}
-{% if !r.body.is_empty() %}<p class="say">{{ r.body }}</p>{% endif %}
+{% if !r.body.is_empty() %}<p class="say" dir="auto">{{ r.body }}</p>{% endif %}
 {% if let Some(b) = r.status %}<p class="turn">marked {% call m::badge(b) %}{% endcall %}</p>{% endif %}
 </div>
 {% endfor %}
@@ -237,7 +237,7 @@
 <form class="inline-reply" method="post" action="{{ reply_url }}" data-reply-form="{{ t.id }}" data-async-form hidden>
 <input type="hidden" name="to" value="{{ t.id }}">
 <input type="hidden" name="status" value="open">
-<textarea name="body" rows="2" required aria-label="Write a reply" placeholder="Write a reply…"></textarea>
+<textarea name="body" dir="auto" rows="2" required aria-label="Write a reply" placeholder="Write a reply…"></textarea>
 <div class="inline-reply-bar">
 <button type="button" class="quiet" data-cancel-inline>Cancel</button>
 <button type="submit">Reply</button>
@@ -245,7 +245,7 @@
 </form>
 {% if t.can_edit %}
 <form class="inline-reply" method="post" action="{{ doc_url }}/comment/{{ t.id }}/edit" data-edit-form="{{ t.id }}" data-async-form hidden>
-<textarea name="body" rows="2" required aria-label="Edit comment">{{ t.body }}</textarea>
+<textarea name="body" dir="auto" rows="2" required aria-label="Edit comment">{{ t.body }}</textarea>
 <div class="inline-reply-bar">
 <button type="button" class="quiet" data-cancel-inline>Cancel</button>
 <button type="submit">Save</button>
@@ -266,17 +266,17 @@
   data-intent="{{ t.intent }}">
 <summary>
 {% call m::who(t.who, t.when) %}{% endcall %}
-<span class="gist">{% if let Some(b) = t.status %}{% call m::badge(b) %}{% endcall %}{% endif %}<span class="gist-text">{{ t.body }}</span></span>
+<span class="gist">{% if let Some(b) = t.status %}{% call m::badge(b) %}{% endcall %}{% endif %}<span class="gist-text" dir="auto">{{ t.body }}</span></span>
 </summary>
-{% if !t.quote.is_empty() %}<blockquote class="quote">{{ t.quote }}</blockquote>{% endif %}
+{% if !t.quote.is_empty() %}<blockquote class="quote" dir="auto">{{ t.quote }}</blockquote>{% endif %}
 {% if let Some((href, label)) = t.target_link %}<p><a href="{{ href }}">{{ label }}</a></p>{% endif %}
-<p class="say">{{ t.body }}</p>
+<p class="say" dir="auto">{{ t.body }}</p>
 {% if !t.replies.is_empty() %}
 <div class="replies">
 {% for r in t.replies %}
 <div class="reply">
 {% call m::who(r.who, r.when) %}{% endcall %}
-{% if !r.body.is_empty() %}<p class="say">{{ r.body }}</p>{% endif %}
+{% if !r.body.is_empty() %}<p class="say" dir="auto">{{ r.body }}</p>{% endif %}
 {% if let Some(b) = r.status %}<p class="turn">marked {% call m::badge(b) %}{% endcall %}</p>{% endif %}
 </div>
 {% endfor %}
@@ -302,11 +302,11 @@
 <input type="hidden" name="id" value="{{ comment_id }}">
 <div class="field">
 <label for="a3t_quote">Quote <span class="opt">optional</span></label>
-<input id="a3t_quote" name="quote" type="text" autocomplete="off" placeholder="Select text in the doc, or paste a line">
+<input id="a3t_quote" name="quote" type="text" dir="auto" autocomplete="off" placeholder="Select text in the doc, or paste a line">
 </div>
 <div class="field">
 <label for="a3t_body">Comment</label>
-<textarea id="a3t_body" name="body" rows="4" required placeholder="What should change?"></textarea>
+<textarea id="a3t_body" name="body" dir="auto" rows="4" required placeholder="What should change?"></textarea>
 <p class="hint">Select text to anchor a comment. Press ? for shortcuts.</p>
 </div>
 <div class="actions"><button type="submit">Comment</button></div>

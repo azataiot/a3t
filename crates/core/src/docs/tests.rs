@@ -604,3 +604,94 @@ fn markdown_link_cache_parses_and_reuses_outside_lock() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn render_marks_blocks_dir_auto_and_flags_arabic_headings() {
+    let doc = Doc {
+        name: "uyghur".into(),
+        path: PathBuf::from("/tmp/uyghur/index.md"),
+        meta: BTreeMap::new(),
+    };
+    let md = "\
+# ئۇيغۇرچە تېما
+
+## Guide to ئۇيغۇرچە
+
+## Plain heading
+
+بۇ بىر ئۇيغۇرچە جۈملە.
+
+- بىرىنچى
+- ئىككىنچى
+
+3. ئۈچىنچى
+
+> نەقىل سۆز
+
+> [!NOTE]
+> ئۇيغۇرچە ئىزاھات
+
+| تۈر | قىممەت |
+| --- | --- |
+| ئاتى | ئۇيغۇرچە |
+
+<p>literal</p>
+
+```html
+<p>code</p>
+```
+
+:::question key=choice mode=boolean
+ئۇيغۇرچە سوئال؟
+- [ ] ھەئە (Recommended)
+- [ ] ياق
+:::
+";
+    let rendered = render_rich(md, "/p/myapp/docs", &doc);
+    let html = render_questions_into_html(&rendered.html, &rendered.questions, &[], "/q");
+
+    assert!(
+        html.contains("<h1 id=\"section\" dir=\"auto\" class=\"has-arabic\">ئۇيغۇرچە تېما</h1>"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "<h2 id=\"guide-to\" dir=\"auto\" class=\"has-arabic\">Guide to ئۇيغۇرچە</h2>"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("<h2 id=\"plain-heading\" dir=\"auto\">Plain heading</h2>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p dir=\"auto\">بۇ بىر ئۇيغۇرچە جۈملە.</p>"),
+        "{html}"
+    );
+    assert!(html.contains("<ul>"), "{html}");
+    assert!(html.contains("<li dir=\"auto\">بىرىنچى</li>"), "{html}");
+    assert!(html.contains("<ol start=\"3\">"), "{html}");
+    assert!(html.contains("<blockquote>"), "{html}");
+    assert!(
+        html.contains("<p class=\"callout-title\">Note</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p dir=\"auto\">ئۇيغۇرچە ئىزاھات</p>"),
+        "{html}"
+    );
+    assert!(html.contains("<table>"), "{html}");
+    assert!(html.contains("<th dir=\"auto\">تۈر</th>"), "{html}");
+    assert!(html.contains("<td dir=\"auto\">ئۇيغۇرچە</td>"), "{html}");
+    assert!(html.contains("&lt;p&gt;literal&lt;/p&gt;"), "{html}");
+    assert!(!html.contains("<p dir=\"auto\">literal"), "{html}");
+    assert!(!html.contains("<p dir=\"auto\">code"), "{html}");
+    assert!(
+        html.contains("<legend class=\"q-prompt\" dir=\"auto\">ئۇيغۇرچە سوئال؟</legend>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<span class=\"q-opt-label\" dir=\"auto\">ھەئە</span>"),
+        "{html}"
+    );
+}

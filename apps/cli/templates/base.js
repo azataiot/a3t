@@ -19,10 +19,13 @@
       li.id = "find-" + i; li.setAttribute("role", "option");
       a.href = h.url; a.tabIndex = -1;
       a.appendChild(el("span", "kind sm " + h.kind_class, h.kind_letter));
-      main.appendChild(el("span", "find-title", h.title));
+      var title = el("span", "find-title", h.title);
+      title.dir = "auto";
+      main.appendChild(title);
       meta.appendChild(el("span", "", h.place));
       if (h.status) meta.appendChild(el("span", "dot-sep", h.status));
       main.appendChild(meta);
+      snip.dir = "auto";
       h.snippet.forEach(function (s) { snip.appendChild(s.matched ? el("mark", "", s.text) : document.createTextNode(s.text)); });
       if (h.snippet.length) main.appendChild(snip);
       a.appendChild(main); li.appendChild(a); list.appendChild(li);
