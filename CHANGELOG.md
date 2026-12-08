@@ -4,6 +4,13 @@
 
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.7.1](https://github.com/azataiot/a3t/compare/v0.7.0...v0.7.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **web:** bundle Noto Arabic fonts and add Uyghur RTL support ([#18](https://github.com/azataiot/a3t/issues/18)) ([051ed08](https://github.com/azataiot/a3t/commit/051ed0895f418ced2dca9e9cb3513255ba3f092b))
+
 ## [0.7.0](https://github.com/azataiot/a3t/compare/v0.6.1...v0.7.0) (2026-12-07)
 
 
