@@ -975,18 +975,18 @@ body.hide-resolved .thread.is-closed { display: none; }
 .prose h1:hover .h-anchor, .prose h2:hover .h-anchor, .prose h3:hover .h-anchor, .prose h4:hover .h-anchor, .h-anchor:focus { opacity: 1; color: var(--accent); }
 
 /* GFM Callout boxes */
-.callout { margin: 1.2em 0; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--line); border-left-width: 4px; background: var(--surface); font-family: var(--sans); font-size: 15px; line-height: 1.55; }
+.callout { margin: 1.2em 0; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--line); border-inline-start-width: 4px; background: var(--surface); font-family: var(--sans); font-size: 15px; line-height: 1.55; }
 .callout-title { margin: 0 0 4px; font: 700 12px/1.2 var(--sans); text-transform: uppercase; letter-spacing: 0.06em; }
 .callout > p:last-child { margin-bottom: 0; }
-.callout-note { border-left-color: var(--accent); background: #f6f7fe; }
+.callout-note { border-inline-start-color: var(--accent); background: #f6f7fe; }
 .callout-note .callout-title { color: var(--accent-ink); }
-.callout-tip { border-left-color: var(--ok); background: #f2fbf5; }
+.callout-tip { border-inline-start-color: var(--ok); background: #f2fbf5; }
 .callout-tip .callout-title { color: var(--ok); }
-.callout-important { border-left-color: #6b3fc4; background: #f8f5fe; }
+.callout-important { border-inline-start-color: #6b3fc4; background: #f8f5fe; }
 .callout-important .callout-title { color: #6b3fc4; }
-.callout-warning { border-left-color: var(--attn-dot); background: #fffaf0; }
+.callout-warning { border-inline-start-color: var(--attn-dot); background: #fffaf0; }
 .callout-warning .callout-title { color: var(--attn); }
-.callout-caution { border-left-color: var(--no); background: #fef5f5; }
+.callout-caution { border-inline-start-color: var(--no); background: #fef5f5; }
 .callout-caution .callout-title { color: var(--no); }
 
 /* Interactive :::question decision cards */
@@ -1312,10 +1312,11 @@ del.diff-del { background: #fad4d2; color: #7e191e; border-radius: 3px; padding:
 .prose li:has(> :first-child:dir(rtl)),
 .prose :is(ul, ol):has(> li:first-child:dir(rtl), > li:first-child > :first-child:dir(rtl)),
 .prose blockquote:has(> :first-child:dir(rtl)),
+.prose .callout:has(> :nth-child(2):dir(rtl), > :nth-child(2) > :first-child:dir(rtl)),
 .prose table:has(th:first-child:dir(rtl), td:first-child:dir(rtl)) {
   direction: rtl;
 }
-.doc-center .prose > :is(p, ul, ol, dl, blockquote, h1, h2, h3, h4, h5, h6):dir(rtl),
+.doc-center .prose > :is(p, h1, h2, h3, h4, h5, h6):dir(rtl),
 .doc-center .prose > :is(ul, ol):has(> li:first-child:dir(rtl), > li:first-child > :first-child:dir(rtl)),
 .doc-center .prose > blockquote:has(> :first-child:dir(rtl)),
 .doc-center .prose .callout > p:dir(rtl) {
