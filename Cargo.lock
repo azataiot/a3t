@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "a3t-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "a3t-core",
  "age",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "a3t-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "age",
  "jsonschema",
