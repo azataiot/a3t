@@ -520,8 +520,8 @@ fn sync_plan_groups_the_changes_by_project_and_changes_nothing() {
     assert!(text.contains("project two: 1 changed file(s)"), "{text}");
     assert!(text.contains("shared: 1 changed file(s)"), "{text}");
     assert!(text.contains("projects/two/docs/b/index.md"), "{text}");
-    let remote = git(&s.root.join("store.git"), &["ls-tree", "-r", "--name-only", "main"]);
-    assert!(!remote.contains("docs/a/index.md"), "{remote}");
+    let pending = git(&home, &["status", "--porcelain", "-uall"]);
+    assert!(pending.contains("projects/one/docs/a/index.md"), "{pending}");
 }
 
 #[test]
