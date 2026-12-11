@@ -137,7 +137,7 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Thread {
     pub id: String,
     pub at: String,
@@ -156,7 +156,7 @@ pub struct Thread {
     pub replies: Vec<Reply>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reply {
     pub at: String,
     pub author: String,
@@ -183,7 +183,7 @@ impl Thread {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Round {
     pub id: String,
     pub at: String,
@@ -195,7 +195,7 @@ pub struct Round {
     pub answered: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionAnswer {
     pub id: String,
     pub question: String,
@@ -695,7 +695,7 @@ pub fn reply(
 ) -> Result<()> {
     check_id(to)?;
     if !STATUSES.contains(&status) {
-        return Err(Error::new(format!(
+        return Err(Error::invalid(format!(
             "status must be one of {}",
             STATUSES.join(", ")
         )));

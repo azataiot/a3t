@@ -20,12 +20,14 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod review;
+
 pub(super) const PREFIX: &str = "/api/v1";
 const SEARCH_LIMIT: usize = 50;
 
 pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let at = |path: &str| format!("{PREFIX}{path}");
-    router
+    let router = router
         .route(&at("/whoami"), get(whoami))
         .route(&at("/sessions"), post(start_session))
         .route(&at("/sessions/{id}"), delete(end_session))
@@ -37,7 +39,9 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
             get(read_project_doc).put(write_project_doc),
         )
         .route(&at("/u/docs/{doc}"), get(read_user_doc).put(write_user_doc))
-        .route(&at("/search"), get(find))
+        .route(&at("/search"), get(find));
+    let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
+    review::mount(router, &at("/u/docs/{doc}"))
 }
 
 #[derive(Serialize)]

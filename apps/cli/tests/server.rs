@@ -395,3 +395,129 @@ fn an_agent_session_reads_and_writes_docs_through_the_api() {
         .unwrap();
     assert_eq!(after.status().as_u16(), 401);
 }
+
+#[test]
+fn an_agent_waits_for_a_round_and_answers_it_through_the_api() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person_token = added.lines().nth(1).unwrap().to_string();
+    let person = format!("Bearer {person_token}");
+    let doc = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "---\ntitle: Plan\nstatus: draft\n---\n\nShip it.\n").unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}/api/v1/p/demo/docs/plan{path}", server.base);
+    let send = |method: &str, path: &str, auth: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(if path.starts_with("/sessions") {
+                format!("{}/api/v1{path}", server.base)
+            } else {
+                url(path)
+            })
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap()
+    };
+    let get = |path: &str, auth: &str| {
+        http.get(&url(path))
+            .header("Authorization", auth)
+            .call()
+            .unwrap()
+    };
+    let mut started = send(
+        "POST",
+        "/sessions",
+        &person,
+        r#"{"agent":"claude","machine":"dev","harness_session":"abc-123"}"#,
+    );
+    let agent = format!("Bearer {}", json(&mut started)["token"].as_str().unwrap());
+
+    let mut commented = send(
+        "POST",
+        "/comments",
+        &person,
+        r#"{"quote":"Ship it.","body":"When?"}"#,
+    );
+    assert_eq!(commented.status().as_u16(), 201);
+    let commented = json(&mut commented);
+    assert_eq!(commented["author"], "Ana");
+    let id = commented["id"].as_str().unwrap().to_string();
+
+    let mut waiting = get("/review?wait=1", &agent);
+    assert_eq!(json(&mut waiting)["state"], "waiting");
+
+    let login = http
+        .get(&format!(
+            "{}/p/demo/docs/plan?ag_token={person_token}",
+            server.base
+        ))
+        .call()
+        .unwrap();
+    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let sent = http
+        .post(&format!("{}/p/demo/docs/plan/send", server.base))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("verdict", "request_changes")])
+        .unwrap();
+    assert_eq!(sent.status().as_u16(), 303);
+
+    let mut round = get("/review?wait=5", &agent);
+    let round = json(&mut round);
+    assert_eq!(round["state"], "round", "{round}");
+    assert_eq!(round["threads"][0]["id"], id.as_str());
+    assert_eq!(round["threads"][0]["body"], "When?");
+
+    let reply = format!("/comments/{id}/replies");
+    let mut replied = send(
+        "POST",
+        &reply,
+        &agent,
+        r#"{"status":"addressed","body":"Friday."}"#,
+    );
+    assert_eq!(replied.status().as_u16(), 201);
+    assert_eq!(json(&mut replied)["author"], "agent@dev");
+    let bad = send("POST", &reply, &agent, r#"{"status":"maybe"}"#);
+    assert_eq!(bad.status().as_u16(), 400);
+
+    let mut answered = send("POST", "/review/done", &agent, "");
+    assert_eq!(answered.status().as_u16(), 200);
+    assert_eq!(json(&mut answered)["round"], round["round"]["id"]);
+    let mut after = get("/review", &agent);
+    assert_eq!(json(&mut after)["state"], "waiting");
+
+    let mut listed = get("/comments", &person);
+    let listed = json(&mut listed);
+    let replies = &listed["threads"][0]["replies"];
+    assert_eq!(replies[0]["author"], "agent@dev");
+    assert_eq!(replies[0]["agent"], "claude");
+    assert_eq!(listed["threads"][0]["status"], "addressed");
+
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%an|%s"])
+        .current_dir(&data_dir)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    for line in [
+        "claude, started by Ana, on dev|review.done projects/demo/docs/plan/comments",
+        "claude, started by Ana, on dev|comment.reply projects/demo/docs/plan/comments",
+        "Ana|review.round projects/demo/docs/plan/comments",
+        "Ana|comment.add projects/demo/docs/plan/comments",
+    ] {
+        assert!(log.contains(line), "{line} not in {log}");
+    }
+}
