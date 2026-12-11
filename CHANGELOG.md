@@ -11,6 +11,24 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.8.0](https://github.com/azataiot/ag/compare/v0.7.1...v0.8.0) (2026-12-11)
+
+
+### Features
+
+* **keys:** keep the machine age key in the macOS keychain ([#25](https://github.com/azataiot/ag/issues/25)) ([2fb2419](https://github.com/azataiot/ag/commit/2fb24190934d1c6b53265e5df82e29db25fad5dc))
+* rebrand a3t as ag and keep az as the former name ([#32](https://github.com/azataiot/ag/issues/32)) ([b0d55e3](https://github.com/azataiot/ag/commit/b0d55e35058719b53be49a59358861b17c3a8180))
+* **release:** add a Linux arm64 build ([#26](https://github.com/azataiot/ag/issues/26)) ([03bca64](https://github.com/azataiot/ag/commit/03bca64127171a850e6d690f71e8cdb50b19eaa8)), closes [#21](https://github.com/azataiot/ag/issues/21)
+* **serve:** optional access token for az serve ([#23](https://github.com/azataiot/ag/issues/23)) ([f45491c](https://github.com/azataiot/ag/commit/f45491c2ff7dba158ec63faa7c6f38bbbe248542))
+* **update:** download releases over HTTPS without gh ([#24](https://github.com/azataiot/ag/issues/24)) ([e4ca119](https://github.com/azataiot/ag/commit/e4ca1195434775dd6059b4579c0eeb6bc922632a))
+
+
+### Bug Fixes
+
+* **secrets:** close gaps in the guard's path matching ([#27](https://github.com/azataiot/ag/issues/27)) ([82c05c6](https://github.com/azataiot/ag/commit/82c05c601cde1c987c9e82796fc85f090ec90b77)), closes [#21](https://github.com/azataiot/ag/issues/21)
+* **sync:** stop sync conflicts and send changed secrets at once ([#20](https://github.com/azataiot/ag/issues/20)) ([e66ee73](https://github.com/azataiot/ag/commit/e66ee73a5e87d6b0ecf5e15f85d906e03676cdc8))
+* **update:** follow up on the review of the HTTPS update ([#31](https://github.com/azataiot/ag/issues/31)) ([c27e6e2](https://github.com/azataiot/ag/commit/c27e6e20e8617f7b61f3804b79de377fa4ad145b))
+
 ## [0.7.1](https://github.com/azataiot/a3t/compare/v0.7.0...v0.7.1) (2026-12-08)
 
 
