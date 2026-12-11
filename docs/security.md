@@ -41,3 +41,20 @@ The vault has these limits:
 - **No TLS**: `serve` speaks plain HTTP. Use a TLS proxy for a named host.
 - **No secrets, if you set it up so**: run it on a host set up with `--no-vault`, so no secret is on that host.
 - **Pages on `--pages-host`** run with no sandbox. Give that host only pages that you trust.
+
+## What the ag server protects
+
+- Every request needs a token. The database keeps only each token's SHA-256 digest, and the file is readable by its owner only.
+- A person's token, an agent session's token and the browser's sign-in are three kinds. An agent session cannot start another session, and its token dies when the session ends, when it expires (24 hours by default, 7 days at most) or when its person is removed.
+- Writes through the API and MCP take the token from the `Authorization` header only, so a page on another site cannot write through a browser that is signed in.
+- An MCP session acts as its agent only for the person who started it, and only while the session's token lives.
+- Every write is a git commit in the data folder, authored by the person, or by the agent, the person and the machine, and is listed by `ag server log`.
+- The server writes no doc or note through a symlink, and a memory note must be markdown inside its memory folder.
+- The client saves a person's token in `~/.ag/token` and session tokens in `~/.ag/sessions/`, readable by their owner only, and sends a token only over https or to this machine.
+
+## What the ag server does not protect
+
+- Every person on a server can read and write every project on it. There are no per-project permissions yet.
+- Anyone with a token acts as its person until it is revoked. Revoke a lost one with `ag server token revoke`.
+- The server holds the vault's ciphertext after `ag server import`, never a key, so it cannot run `ag secrets`.
+- TLS is the proxy's job, as for `serve`.

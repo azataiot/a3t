@@ -1,0 +1,101 @@
+# The ag server
+
+The ag server is one place that holds the docs, comments, review rounds, memory, skills and rules of everyone who uses it. Machines and agents read and write it over HTTP, so no machine needs `ag sync` to see what another wrote. Every write names who made it, such as `claude, started by Ana, on dev`, in the server's log and in a git history of its data.
+
+The server is the same `ag` binary. It is new in this release and its API may change before 1.0.
+
+## Set up a server
+
+On the host that runs the server:
+
+```bash
+ag server init                       # make the data folder, ~/.ag/server
+ag server import                     # copy this machine's store (~/.a3t) into it, if you have one
+ag server person add Ana             # prints Ana's first token, once
+ag server start --listen 127.0.0.1:3420 --allow-host ag.example
+```
+
+Put the server behind a TLS proxy, as for [`ag serve`](web-view.md), and give the proxy's host name to `--allow-host`. `--data` or `AG_SERVER_HOME` names another data folder.
+
+The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only: the server never holds a key.
+
+| Command | What it does |
+|---|---|
+| `ag server person add`, `list`, `remove` | The people of this server. Removing a person stops all their tokens and agent sessions |
+| `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
+| `ag server sessions` | The agent sessions that have not ended |
+| `ag server log` | The newest writes, with who made each |
+
+## Tokens
+
+- **A person's token** (`agp_…`) belongs to one person. Give each person their own, and one per machine if you like: `ag server token add Ana --label laptop`.
+- **An agent session's token** (`aga_…`) is made from a person's token when an agent session starts. It lives 24 hours by default, at most 7 days, and stops when the person is removed. Writes made with it record the agent, the machine and the person.
+- **The browser's sign-in** comes from opening any page once with `?ag_token=<your token>` added. The server sets a cookie for 30 days. The cookie can read and comment in the web view, but the API and MCP take a token from the `Authorization` header only, so a page on another site cannot write through your browser.
+
+## Point a machine at the server
+
+```bash
+ag remote set https://ag.example --machine laptop
+ag remote login                      # paste your token; it is saved in ~/.ag/token, readable by you only
+ag remote status                     # the server, you, and who this shell writes as
+```
+
+From then on these commands go to the server instead of the store:
+
+| Command | With a server |
+|---|---|
+| `ag docs get <doc> [--project P]` | Print the doc's text. Its revision goes to stderr |
+| `ag docs put <doc> <file or -> [--project P] [--base REV]` | Write the doc's whole text. With `--base`, a doc that changed since that revision is refused, so read it again and merge |
+| `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
+| `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
+| `ag search <words>` | Search every doc on the server |
+
+In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed.
+
+`ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
+
+## The JSON API
+
+Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scope}` is `p/<project>` or `u` for a person's own docs. Errors come as `{"error": "…"}` with 400, 401, 403, 404 or 409.
+
+| Route | What it does |
+|---|---|
+| `GET /whoami` | Who the token acts as |
+| `POST /sessions`, `DELETE /sessions/{id or current}` | Start an agent session with a person's token, and end one |
+| `GET /projects` | The projects |
+| `GET /{scope}/docs` | The docs, with titles, kinds and statuses |
+| `GET`, `PUT /{scope}/docs/{doc}` | Read a doc with its revision, or write its whole text. `base` is the revision you read, or `new` |
+| `GET`, `POST /{scope}/docs/{doc}/comments`, `POST …/comments/{id}/replies` | Comments and replies |
+| `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
+| `GET /search?q=…` | Search, with matched words in `[` and `]` |
+| `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory notes: markdown under the scope's `memory/` folder |
+
+## MCP
+
+The server answers MCP at `/mcp`, over Streamable HTTP. Add it to an agent with your token:
+
+```bash
+claude mcp add --transport http ag "https://ag.example/mcp?machine=laptop" --header "Authorization: Bearer $AG_TOKEN"
+```
+
+In Codex, add it to `~/.codex/config.toml`, with the token in an environment variable:
+
+```toml
+[mcp_servers.ag]
+url = "https://ag.example/mcp?machine=laptop"
+bearer_token_env_var = "AG_TOKEN"
+```
+
+When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory` and `write_memory`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
+
+## Two machines, one doc
+
+With the server set on both machines, Codex on the laptop writes a plan and Claude Code on the dev box reads it, with no sync:
+
+```bash
+laptop$ ag docs put plan plan.md --project myapp       # created plan (revision 3f2a…)
+dev$    ag docs get plan --project myapp > plan.md      # revision: 3f2a… on stderr
+dev$    ag docs put plan plan.md --project myapp --base 3f2a…
+```
+
+You comment in the browser and press Send. On the dev box, `ag review plan --project myapp` prints the round, Claude answers each comment with `ag comments plan --project myapp reply <id> --status addressed "…"`, and `ag review plan --project myapp --done` closes it. `ag server log` shows each step with who made it.
