@@ -28,7 +28,7 @@ pub(super) fn pull_rebase(
     branch: &str,
     fetched: &str,
     signing: Option<&Signing>,
-) -> Result<Vec<String>> {
+) -> Result<Pulled> {
     let Pass {
         repo,
         label,
@@ -40,6 +40,7 @@ pub(super) fn pull_rebase(
     let tracking = format!("refs/remotes/origin/{branch}");
     let upstream = fork_point(repo, &tracking, fetched).unwrap_or_else(|| fetched.to_string());
     let mut taken = Vec::new();
+    let mut merged = Vec::new();
     if !git::has_commits(repo) {
         let mut pull: Vec<&str> = config.iter().map(String::as_str).collect();
         pull.extend(["checkout", "--quiet", "-B", branch, fetched]);
@@ -49,11 +50,18 @@ pub(super) fn pull_rebase(
         pull.extend(["rebase", "--quiet", "--onto", fetched, &upstream]);
         replay_in(repo, repo, &pull, &config, derived, label, &mut taken)?;
     } else {
-        pull_keeping(pass, fetched, &upstream, &config, &mut taken)?;
+        pull_keeping(pass, fetched, &upstream, &config, &mut taken, &mut merged)?;
     }
     // The next fork point is read from this ref's reflog.
     git::run(repo, &["update-ref", "-m", "a3t: sync", &tracking, fetched])?;
-    Ok(taken)
+    Ok(Pulled { taken, merged })
+}
+
+// What a pull did beyond the replay: derived files whose remote side it took,
+// and a line for each held file it merged.
+pub(super) struct Pulled {
+    pub taken: Vec<String>,
+    pub merged: Vec<String>,
 }
 
 // Runs one step of a pull in `dir`, which is the clone or a worktree of it.
@@ -80,6 +88,12 @@ fn replay_in(
         return Ok(());
     };
     let unmerged = unmerged_files(dir);
+    let paths: Vec<String> = git::run_raw(dir, &["diff", "--name-only", "--diff-filter=U", "-z"])
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect();
     let git_dir = git_dir(dir)?;
     if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
         let _ = git::run(dir, &["rebase", "--abort"]);
@@ -90,7 +104,8 @@ fn replay_in(
     Err(Error::new(format!(
         "{label}: sync stopped on a conflict in {unmerged}. Nothing was overwritten. Resolve it in {}, then sync again",
         repo.display()
-    )))
+    ))
+    .with_paths(paths))
 }
 
 // A held file keeps its local edit, so the tree is not clean and a rebase
@@ -99,18 +114,24 @@ fn replay_in(
 // differ between the two commits, and it refuses as a whole when one of them
 // has a local edit or is an untracked file. A held file is never overwritten
 // and never set aside, and a refused pull leaves the clone as it was.
+//
+// A file of another project that a scoped sync left out is the exception:
+// the remote's edit and this machine's edit are merged in the file itself,
+// so the sync of this project goes on. See merge_kept.
 fn pull_keeping(
     pass: Pass,
     fetched: &str,
     upstream: &str,
     config: &[String],
     taken: &mut Vec<String>,
+    merged: &mut Vec<String>,
 ) -> Result<()> {
     let Pass {
         repo,
         label,
         derived,
         held,
+        mergeable,
         ..
     } = pass;
     let ahead = git::run(repo, &["rev-list", "--count", &format!("{upstream}..HEAD")])?;
@@ -138,10 +159,173 @@ fn pull_keeping(
     if hit.is_empty() {
         return Err(Error::new(format!("{label}: pull failed: {e}")));
     }
+    if hit.iter().all(|p| mergeable.iter().any(|m| m == p))
+        && let Some(lines) = merge_kept(repo, &tip, &hit)?
+    {
+        merged.extend(lines.into_iter().map(|line| format!("{label}: {line}")));
+        return Ok(());
+    }
     Err(Error::new(format!(
         "{label}: sync stopped: the remote changed {}, which this sync held back with a local edit. Nothing was pulled and nothing was overwritten. Bring the edit into the remote version by hand, then sync again",
         hit.join(", ")
     )))
+}
+
+// The files that a merge left with conflict markers, one path to a line,
+// in the git folder of the clone. Sync holds each one back until its
+// markers are gone, so a file with both sides in it never leaves this
+// machine.
+pub(super) const MERGE_LEFT: &str = "a3t-merge-left";
+
+// Merges the remote's edit of each file into this machine's edit, then moves
+// the branch. Each file is read and merged before anything is written. A file
+// that is not text, that the remote removed or that is gone here gives None,
+// and the clone stays as it was. A merge with conflicts writes both sides
+// into the file with git's markers, and the file is held back until they are
+// gone. A failed move puts this machine's version of every file back.
+fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<String>>> {
+    struct Plan<'a> {
+        path: &'a str,
+        local: Vec<u8>,
+        base: Option<Vec<u8>>,
+        merged: Vec<u8>,
+        clean: bool,
+    }
+    let scratch = git_dir(repo)?.join("a3t-merge");
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch)?;
+    let cleanup = Scratch(&scratch);
+    let mut plans = Vec::new();
+    for &path in paths {
+        let Ok(local) = std::fs::read(repo.join(path)) else {
+            return Ok(None);
+        };
+        let base = git::blob(repo, "HEAD", path)?;
+        let Some(theirs) = git::blob(repo, tip, path)? else {
+            return Ok(None);
+        };
+        let text = |b: &[u8]| std::str::from_utf8(b).is_ok() && !b.contains(&0);
+        if ![&local, base.as_deref().unwrap_or_default(), &theirs]
+            .iter()
+            .all(|b| text(b))
+        {
+            return Ok(None);
+        }
+        let (ours_f, base_f, theirs_f) = (
+            cleanup.0.join("ours"),
+            cleanup.0.join("base"),
+            cleanup.0.join("theirs"),
+        );
+        std::fs::write(&ours_f, &local)?;
+        std::fs::write(&base_f, base.as_deref().unwrap_or_default())?;
+        std::fs::write(&theirs_f, &theirs)?;
+        let (merged, clean) = git::merge_file(
+            repo,
+            &ours_f,
+            &base_f,
+            &theirs_f,
+            ["this machine", "last sync", "remote"],
+        )?;
+        plans.push(Plan {
+            path,
+            local,
+            base,
+            merged,
+            clean,
+        });
+    }
+    drop(cleanup);
+    // Each file goes back to the commit's version, so `reset --keep` sees
+    // no local edit and moves the branch.
+    let put_back = |plans: &[Plan]| {
+        for plan in plans {
+            let _ = std::fs::write(repo.join(plan.path), &plan.local);
+        }
+    };
+    for plan in &plans {
+        let file = repo.join(plan.path);
+        let step = match &plan.base {
+            Some(base) => std::fs::write(&file, base),
+            None => std::fs::remove_file(&file),
+        };
+        if let Err(e) = step {
+            put_back(&plans);
+            return Err(Error::io(&file, e));
+        }
+    }
+    // The index still holds the stat of the edited files. A refresh lets git
+    // see that each now matches the commit. It exits 1 when other files
+    // still differ, which is no failure here.
+    let _ = git::run(repo, &["update-index", "-q", "--refresh"]);
+    if let Err(e) = git::run(repo, &["reset", "--quiet", "--keep", tip]) {
+        put_back(&plans);
+        return Err(e);
+    }
+    let mut lines = Vec::new();
+    let mut left = Vec::new();
+    for plan in &plans {
+        std::fs::write(repo.join(plan.path), &plan.merged)?;
+        if plan.clean {
+            lines.push(format!(
+                "merged the remote's edit of {} into this machine's edit",
+                plan.path
+            ));
+        } else {
+            left.push(plan.path.to_string());
+            lines.push(format!(
+                "{} changed here and on the remote, so it now holds both, between conflict markers. Keep the lines you want and remove the markers. Sync holds it back until then",
+                plan.path
+            ));
+        }
+    }
+    if !left.is_empty() {
+        let list = git_dir(repo)?.join(MERGE_LEFT);
+        let mut all = std::fs::read_to_string(&list).unwrap_or_default();
+        for path in left {
+            if !all.lines().any(|l| l == path) {
+                all.push_str(&path);
+                all.push('\n');
+            }
+        }
+        std::fs::write(&list, all)?;
+    }
+    Ok(Some(lines))
+}
+
+struct Scratch<'a>(&'a Path);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0);
+    }
+}
+
+// The files of the merge-left list that still hold git's conflict markers.
+// A file whose markers are gone, or that is gone itself, leaves the list.
+pub(super) fn still_marked(repo: &Path, git_dir: &Path) -> Result<Vec<String>> {
+    let list = git_dir.join(MERGE_LEFT);
+    let Ok(text) = std::fs::read_to_string(&list) else {
+        return Ok(Vec::new());
+    };
+    let marked: Vec<String> = text
+        .lines()
+        .filter(|p| !p.is_empty())
+        .filter(|p| {
+            std::fs::read_to_string(repo.join(p)).is_ok_and(|body| {
+                body.lines().any(|l| l.starts_with("<<<<<<< "))
+                    && body.lines().any(|l| l.starts_with(">>>>>>> "))
+            })
+        })
+        .map(String::from)
+        .collect();
+    if marked.is_empty() {
+        let _ = std::fs::remove_file(&list);
+    } else if marked.len() != text.lines().filter(|p| !p.is_empty()).count() {
+        let mut keep = marked.join("\n");
+        keep.push('\n');
+        std::fs::write(&list, keep)?;
+    }
+    Ok(marked)
 }
 
 // A worktree for the replay of local commits, in the git folder of the

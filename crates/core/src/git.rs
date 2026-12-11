@@ -96,6 +96,57 @@ pub fn head_exists(dir: &Path) -> Result<bool> {
     head_id(dir).map(|id| id.is_some())
 }
 
+// The bytes of the file at `path` in `commit`, or None when the commit holds
+// no file there.
+pub fn blob(dir: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    let spec = format!("{commit}:{path}");
+    if !succeeds(dir, &["cat-file", "-e", &spec]) {
+        return Ok(None);
+    }
+    let args = ["cat-file", "blob", &spec];
+    let out = output(dir, &args)?;
+    if out.status.success() {
+        return Ok(Some(out.stdout));
+    }
+    stdout_of(dir, &args, out).map(|_| None)
+}
+
+// A three-way merge of one text file. `git merge-file` exits with the number
+// of conflicts it marked, so a status above zero is a result, not a failure.
+// True when the merge is clean.
+pub fn merge_file(
+    dir: &Path,
+    ours: &Path,
+    base: &Path,
+    theirs: &Path,
+    labels: [&str; 3],
+) -> Result<(Vec<u8>, bool)> {
+    let (ours, base, theirs) = (
+        ours.to_string_lossy(),
+        base.to_string_lossy(),
+        theirs.to_string_lossy(),
+    );
+    let args = [
+        "merge-file",
+        "-p",
+        "-L",
+        labels[0],
+        "-L",
+        labels[1],
+        "-L",
+        labels[2],
+        &ours,
+        &base,
+        &theirs,
+    ];
+    let out = output(dir, &args)?;
+    match out.status.code() {
+        Some(0) => Ok((out.stdout, true)),
+        Some(n) if (1..128).contains(&n) => Ok((out.stdout, false)),
+        _ => stdout_of(dir, &args, out).map(|_| (Vec::new(), false)),
+    }
+}
+
 pub fn run(dir: &Path, args: &[&str]) -> Result<String> {
     run_with(dir, args, &[])
 }

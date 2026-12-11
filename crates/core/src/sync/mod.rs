@@ -81,9 +81,18 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
         &crate::docs::STORE_IGNORES,
         true,
     )?;
-    if home.root.join(".git").exists() {
+    // A clone's .git is a folder, which saves a git call on each sync.
+    let dot_git = home.root.join(".git");
+    let store_git = if dot_git.is_dir() {
+        Some(dot_git)
+    } else if dot_git.exists() {
+        Some(git_dir(&home.root)?)
+    } else {
+        None
+    };
+    if let Some(store_git) = &store_git {
         ensure_lines(
-            &git_dir(&home.root)?.join("info").join("attributes"),
+            &store_git.join("info").join("attributes"),
             &MERGE_ATTRIBUTES,
             true,
         )?;
@@ -91,19 +100,30 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     let held = crate::screen::held_back(home)?;
     let mut held_paths: Vec<String> = held.iter().map(|h| h.path.clone()).collect();
     report.extend(held.iter().filter_map(crate::screen::Held::line));
+    if let Some(store_git) = &store_git {
+        for path in rebase::still_marked(&home.root, store_git)? {
+            report.push(format!(
+                "{}{path}: it still holds conflict markers from a merge. Keep the lines you want and remove the markers",
+                crate::screen::HELD_PREFIX
+            ));
+            held_paths.push(path);
+        }
+    }
+    let mut deferred = Vec::new();
     if let Some(project) = scope {
-        let deferred = other_projects_changes(&home.root, project)?;
+        deferred = other_projects_changes(&home.root, project, None)?;
         if !deferred.is_empty() {
             report.push(format!(
                 "store: left {} file(s) of other projects for their own sync",
                 deferred.len()
             ));
-            held_paths.extend(deferred);
-            held_paths.sort();
-            held_paths.dedup();
         }
     }
-    let store = || {
+    let store_pass = |deferred: &[String]| {
+        let mut held = held_paths.clone();
+        held.extend(deferred.iter().cloned());
+        held.sort();
+        held.dedup();
         sync_repo(Pass {
             repo: &home.root,
             owned: &STORE_PATHS,
@@ -114,8 +134,44 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
             derived: Some(&KEY_LISTS),
             push_first: true,
             machine_only: &[LOCAL_PATHS],
-            held: &held_paths,
+            held: &held,
+            mergeable: deferred,
         })
+    };
+    // A full sync that stops on a conflict inside some projects syncs the
+    // rest. It takes back the commit that it just made, which no remote
+    // holds, and syncs again with the files of those projects held back,
+    // so their pull merges the two edits in place.
+    let store = || -> Result<Synced> {
+        let before = git::head_id(&home.root).ok().flatten();
+        let first = store_pass(&deferred);
+        let Err(e) = first else { return first };
+        if scope.is_some() {
+            return Err(e);
+        }
+        let Some(projects) = conflicted_projects(&e) else {
+            return Err(e);
+        };
+        if !take_back_own_commit(&home.root, before.as_deref(), &settings.machine) {
+            return Err(e);
+        }
+        let mut left = Vec::new();
+        for project in &projects {
+            left.extend(project_changes(&home.root, project)?);
+        }
+        let mut synced = store_pass(&left)?;
+        synced.merged.insert(
+            0,
+            format!(
+                "store: {} stopped on a conflict, so the sync merged it in place and synced the rest",
+                projects
+                    .iter()
+                    .map(|p| format!("project {p}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+        Ok(synced)
     };
     let mut not_told = None;
     let mut told = |synced: Synced| {
@@ -124,14 +180,14 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
         if synced.pushed {
             not_told = crate::signal::tell_host(home);
         }
-        synced.line
+        synced.lines()
     };
     if settings.remotes.vault.is_none() {
-        report.push(told(store()?));
+        report.extend(told(store()?));
     } else {
         let vault = home.vault();
         if !vault.join(".git").exists() {
-            report.push(told(store()?));
+            report.extend(told(store()?));
             return Err(Error::new(format!(
                 "vault: configured but missing at {}. Run `az setup` again",
                 vault.display()
@@ -150,6 +206,7 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
                 push_first: false,
                 machine_only: &[],
                 held: &[],
+                mergeable: &[],
             })
         };
         // The vault is a repo of its own. A conflict in a doc must not hold
@@ -165,8 +222,8 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
                 return Err(e.with_note(vault_note));
             }
         };
-        report.push(told(synced));
-        report.push(vault_pass()?.line);
+        report.extend(told(synced));
+        report.extend(vault_pass()?.lines());
         // The store pass can merge in a list from a vault that this Mac has
         // not pulled yet, so each written list is followed by a vault pass
         // and a rebuild, until the list matches the vault.
@@ -187,8 +244,8 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
                 "secret names: wrote the key list of {}",
                 changed.join(", ")
             ));
-            report.push(told(store()?));
-            report.push(vault_pass()?.line);
+            report.extend(told(store()?));
+            report.extend(vault_pass()?.lines());
         }
     }
     report.extend(not_told);
@@ -222,7 +279,10 @@ pub fn plan(home: &Home, current: Option<&str>) -> Result<Vec<String>> {
     let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for entry in status.split('\0').filter(|e| e.len() > 3) {
         let (code, path) = entry.split_at(3);
-        let group = match path.strip_prefix("projects/").and_then(|p| p.split_once('/')) {
+        let group = match path
+            .strip_prefix("projects/")
+            .and_then(|p| p.split_once('/'))
+        {
             Some((project, _)) => format!("project {project}"),
             None => "shared".to_string(),
         };
@@ -245,7 +305,7 @@ pub fn plan(home: &Home, current: Option<&str>) -> Result<Vec<String>> {
 // paths in the store. Sync holds them back like a screened file: it neither
 // stages them nor touches the working files. The key lists are left out,
 // because sync writes them itself from the vault.
-fn other_projects_changes(root: &Path, project: &str) -> Result<Vec<String>> {
+fn other_projects_changes(root: &Path, project: &str, only: Option<&str>) -> Result<Vec<String>> {
     if !root.join(".git").exists() {
         return Ok(Vec::new());
     }
@@ -262,16 +322,69 @@ fn other_projects_changes(root: &Path, project: &str) -> Result<Vec<String>> {
         ],
     )?;
     let own = format!("projects/{project}/");
+    let only = only.map(|p| format!("projects/{p}/"));
     Ok(status
         .split('\0')
         .filter_map(|entry| entry.get(3..))
         .filter(|path| {
             path.starts_with("projects/")
                 && !path.starts_with(&own)
+                && only.as_ref().is_none_or(|o| path.starts_with(o))
                 && !crate::secrets::key_list::is_list_path(path)
         })
         .map(String::from)
         .collect())
+}
+
+// The changed, new and deleted files of one project.
+fn project_changes(root: &Path, project: &str) -> Result<Vec<String>> {
+    // No project is named with a slash, so this own-project prefix is never
+    // a project's and every project but `project` is cut by `only`.
+    other_projects_changes(root, "/", Some(project))
+}
+
+// The projects of a conflict, when every file of it sits inside a project.
+// A key list is written again from the vault, so it never counts.
+fn conflicted_projects(e: &Error) -> Option<Vec<String>> {
+    if e.paths().is_empty() {
+        return None;
+    }
+    let mut projects = Vec::new();
+    for path in e.paths() {
+        if crate::secrets::key_list::is_list_path(path) {
+            continue;
+        }
+        let (project, _) = path.strip_prefix("projects/")?.split_once('/')?;
+        projects.push(project.to_string());
+    }
+    projects.sort();
+    projects.dedup();
+    (!projects.is_empty()).then_some(projects)
+}
+
+// Takes back the one commit that this run made, when the branch is still at
+// it and no remote holds it. The files stay as they are, only unstaged.
+fn take_back_own_commit(root: &Path, before: Option<&str>, machine: &str) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    let Ok(head) = git::run(root, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
+        return false;
+    };
+    if head == before
+        || git::run(root, &["rev-parse", "--verify", "HEAD^"])
+            .ok()
+            .as_deref()
+            != Some(before)
+        || git::run(root, &["log", "-1", "--format=%s", "HEAD"]).ok()
+            != Some(format!("{COMMIT_PREFIX}{machine}"))
+    {
+        return false;
+    }
+    let on_remote = git::run(root, &["branch", "-r", "--contains", "HEAD"])
+        .map(|out| !out.trim().is_empty())
+        .unwrap_or(true);
+    !on_remote && git::run(root, &["reset", "--quiet", "--mixed", before]).is_ok()
 }
 
 // Files that sync writes itself from another source. The commits about to
@@ -294,6 +407,16 @@ pub type ReadSigning = fn(&Path) -> Result<Option<Signing>>;
 pub struct Synced {
     pub line: String,
     pub pushed: bool,
+    // A line for each held file that the pull merged.
+    pub merged: Vec<String>,
+}
+
+impl Synced {
+    fn lines(self) -> Vec<String> {
+        let mut lines = vec![self.line];
+        lines.extend(self.merged);
+        lines
+    }
 }
 
 // One repo of a sync, and how sync treats it.
@@ -315,6 +438,9 @@ pub struct Pass<'a> {
     // Paths that the screen holds back this run. Sync never stages them and
     // never touches the working file.
     pub held: &'a [String],
+    // Held paths of other projects. When the remote changed one of them
+    // too, the pull merges the two edits in the file instead of stopping.
+    pub mergeable: &'a [String],
 }
 
 pub fn sync_repo(pass: Pass) -> Result<Synced> {
@@ -344,6 +470,7 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
     let committed = made.is_some();
     let branch = git::branch(repo)?;
     let mut taken = Vec::new();
+    let mut merged = Vec::new();
     let mut pushed = false;
     // A push can land while its answer is lost. The next fetch then shows
     // the commit on the remote, and that is a push of this run.
@@ -418,7 +545,9 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
                 label,
                 "the remote holds",
             )?;
-            taken.extend(pull_rebase(pass, &branch, &fetched, signing.as_ref())?);
+            let pulled = pull_rebase(pass, &branch, &fetched, signing.as_ref())?;
+            taken.extend(pulled.taken);
+            merged.extend(pulled.merged);
             if let Some(signing) = &signing {
                 git::run(repo, &["update-ref", &verified_ref(&branch), &fetched])?;
                 drop_settled_approvals(repo, signing)?;
@@ -434,6 +563,7 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
             return Ok(Synced {
                 line: format!("{label}: nothing to sync yet"),
                 pushed: false,
+                merged,
             });
         }
         // A rebase drops merge commits, so it can bring back a link that only
@@ -545,6 +675,7 @@ pub fn sync_repo(pass: Pass) -> Result<Synced> {
             }
         ),
         pushed,
+        merged,
     })
 }
 

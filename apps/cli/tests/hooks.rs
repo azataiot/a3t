@@ -248,7 +248,10 @@ fn a_session_hook_syncs_its_own_project_and_leaves_the_others() {
     assert_ok(&out);
     assert_eq!(stdout(&out), "", "{}", stdout(&out));
     let remote = remote_files(&home);
-    assert!(remote.contains("projects/myapp/docs/mine/index.md"), "{remote}");
+    assert!(
+        remote.contains("projects/myapp/docs/mine/index.md"),
+        "{remote}"
+    );
     assert!(!remote.contains("projects/other/"), "{remote}");
     assert_eq!(
         std::fs::read_to_string(home.join("projects/other/docs/draft/index.md")).unwrap(),
@@ -278,10 +281,19 @@ fn a_session_hook_pulls_around_a_draft_in_another_project() {
     assert_ok(&out);
     assert_eq!(stdout(&out), "", "{}", stdout(&out));
     let remote = remote_files(&alpha);
-    assert!(remote.contains("projects/myapp/docs/mine/index.md"), "{remote}");
+    assert!(
+        remote.contains("projects/myapp/docs/mine/index.md"),
+        "{remote}"
+    );
     assert!(!remote.contains(draft), "{remote}");
-    assert_eq!(std::fs::read_to_string(alpha.join(theirs)).unwrap(), "beta\n");
-    assert_eq!(std::fs::read_to_string(alpha.join(draft)).unwrap(), "half\n");
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(theirs)).unwrap(),
+        "beta\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(draft)).unwrap(),
+        "half\n"
+    );
 }
 
 #[test]

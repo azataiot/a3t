@@ -469,7 +469,10 @@ fn lines_that_two_machines_add_to_one_memory_file_both_arrive() {
         merged.contains("- from east") && merged.contains("- from west"),
         "{merged}"
     );
-    let remote = git(&s.root.join("store.git"), &["show", &format!("main:{note}")]);
+    let remote = git(
+        &s.root.join("store.git"),
+        &["show", &format!("main:{note}")],
+    );
     assert!(
         remote.contains("- from east") && remote.contains("- from west"),
         "{remote}"
@@ -518,10 +521,14 @@ fn sync_plan_groups_the_changes_by_project_and_changes_nothing() {
     assert!(text.contains("this folder: project one"), "{text}");
     assert!(text.contains("project one: 1 changed file(s)"), "{text}");
     assert!(text.contains("project two: 1 changed file(s)"), "{text}");
-    assert!(text.contains("shared: 1 changed file(s)"), "{text}");
+    assert!(text.contains("shared: "), "{text}");
+    assert!(text.contains("user/docs/c/index.md"), "{text}");
     assert!(text.contains("projects/two/docs/b/index.md"), "{text}");
     let pending = git(&home, &["status", "--porcelain", "-uall"]);
-    assert!(pending.contains("projects/one/docs/a/index.md"), "{pending}");
+    assert!(
+        pending.contains("projects/one/docs/a/index.md"),
+        "{pending}"
+    );
 }
 
 #[test]
@@ -535,14 +542,162 @@ fn sync_here_takes_only_the_project_of_the_folder() {
     let out = s.az("east", &repo, &["sync", "--here"]);
     assert_ok(&out);
     assert!(stdout(&out).contains("other projects"), "{}", stdout(&out));
-    let remote = git(&s.root.join("store.git"), &["ls-tree", "-r", "--name-only", "main"]);
+    let remote = git(
+        &s.root.join("store.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
     assert!(remote.contains("projects/one/docs/a/index.md"), "{remote}");
     assert!(!remote.contains("projects/two/"), "{remote}");
     assert!(home.join("projects/two/docs/b/index.md").exists());
 
     let outside = s.az("east", &s.root, &["sync", "--here"]);
     assert!(!outside.status.success());
-    assert!(stderr(&outside).contains("--here needs"), "{}", stderr(&outside));
+    assert!(
+        stderr(&outside).contains("--here needs"),
+        "{}",
+        stderr(&outside)
+    );
+}
+
+// East and west share a doc of project two. Each then edits it, and west
+// syncs first. The doc's lines are a, b, c, d, e.
+fn two_machines_edit_one_doc(s: &Sandbox, east_line: (&str, &str), west_line: (&str, &str)) {
+    s.setup("east");
+    s.setup("west");
+    let doc = "projects/two/docs/b/index.md";
+    let east = s.a3t_home("east");
+    let west = s.a3t_home("west");
+    write(&east.join(doc), "a\nb\nc\nd\ne\n");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    for (home, (from, to)) in [(&east, east_line), (&west, west_line)] {
+        let text = std::fs::read_to_string(home.join(doc)).unwrap();
+        std::fs::write(home.join(doc), text.replacen(from, to, 1)).unwrap();
+    }
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+}
+
+#[test]
+fn a_conflict_in_another_project_lets_this_project_sync() {
+    let s = Sandbox::new();
+    two_machines_edit_one_doc(&s, ("b\n", "east\n"), ("b\n", "west\n"));
+    let east = s.a3t_home("east");
+    let doc = east.join("projects/two/docs/b/index.md");
+    write(&east.join("projects/one/docs/a/index.md"), "a\n");
+    let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
+    let out = s.az("east", &repo, &["sync", "--here"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("conflict markers"),
+        "{}",
+        stdout(&out)
+    );
+    let remote = git(
+        &s.root.join("store.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains("projects/one/docs/a/index.md"), "{remote}");
+    let text = std::fs::read_to_string(&doc).unwrap();
+    assert!(
+        text.contains("<<<<<<< ") && text.contains("east") && text.contains("west"),
+        "{text}"
+    );
+
+    // A full sync holds the file back while it has the markers.
+    let out = s.az("east", &s.root, &["sync"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("held back projects/two/docs/b/index.md"),
+        "{}",
+        stdout(&out)
+    );
+    let on_remote = git(
+        &s.root.join("store.git"),
+        &["show", "main:projects/two/docs/b/index.md"],
+    );
+    assert!(!on_remote.contains("<<<<<<<"), "{on_remote}");
+
+    std::fs::write(&doc, "a\neast and west\nc\nd\ne\n").unwrap();
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let on_remote = git(
+        &s.root.join("store.git"),
+        &["show", "main:projects/two/docs/b/index.md"],
+    );
+    assert_eq!(on_remote.trim_end(), "a\neast and west\nc\nd\ne");
+}
+
+#[test]
+fn edits_to_other_lines_of_another_projects_file_merge_cleanly() {
+    let s = Sandbox::new();
+    two_machines_edit_one_doc(&s, ("b\n", "east\n"), ("d\n", "west\n"));
+    let east = s.a3t_home("east");
+    write(&east.join("projects/one/docs/a/index.md"), "a\n");
+    let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
+    let out = s.az("east", &repo, &["sync", "--here"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("merged the remote's edit"),
+        "{}",
+        stdout(&out)
+    );
+    let text = std::fs::read_to_string(east.join("projects/two/docs/b/index.md")).unwrap();
+    assert_eq!(text, "a\neast\nc\nwest\ne\n");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let on_remote = git(
+        &s.root.join("store.git"),
+        &["show", "main:projects/two/docs/b/index.md"],
+    );
+    assert_eq!(on_remote.trim_end(), "a\neast\nc\nwest\ne");
+}
+
+#[test]
+fn a_full_sync_syncs_the_other_projects_around_a_conflict() {
+    let s = Sandbox::new();
+    two_machines_edit_one_doc(&s, ("b\n", "east\n"), ("b\n", "west\n"));
+    let east = s.a3t_home("east");
+    write(&east.join("projects/one/docs/a/index.md"), "a\n");
+    let out = s.az("east", &s.root, &["sync"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("project two stopped on a conflict"),
+        "{}",
+        stdout(&out)
+    );
+    let remote = git(
+        &s.root.join("store.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains("projects/one/docs/a/index.md"), "{remote}");
+    let on_remote = git(
+        &s.root.join("store.git"),
+        &["show", "main:projects/two/docs/b/index.md"],
+    );
+    assert_eq!(on_remote.trim_end(), "a\nwest\nc\nd\ne");
+    let text = std::fs::read_to_string(east.join("projects/two/docs/b/index.md")).unwrap();
+    assert!(text.contains("<<<<<<< ") && text.contains("east"), "{text}");
+}
+
+#[test]
+fn a_conflict_outside_the_projects_still_stops_a_full_sync() {
+    let s = Sandbox::new();
+    s.setup("east");
+    s.setup("west");
+    let doc = "user/docs/c/index.md";
+    let east = s.a3t_home("east");
+    let west = s.a3t_home("west");
+    write(&east.join(doc), "a\n");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    write(&east.join(doc), "east\n");
+    write(&west.join(doc), "west\n");
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    let out = s.az("east", &s.root, &["sync"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("conflict in user/docs/c/index.md"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
