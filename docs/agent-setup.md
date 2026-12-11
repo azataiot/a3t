@@ -52,11 +52,11 @@ uname -s -m
 ## 2. Check the requirements
 
 ```bash
-for c in git ssh-keygen curl uvx; do command -v "$c" >/dev/null && echo "ok $c" || echo "missing $c"; done
+for c in git ssh-keygen curl tar gzip uvx; do command -v "$c" >/dev/null && echo "ok $c" || echo "missing $c"; done
 ```
 
 - `git` and `ssh-keygen` are required. If one is missing, stop and tell the user.
-- `curl` is required for the release download. If it is missing, install from source. `az update` needs no `gh`.
+- `curl`, `tar` and `gzip` are required for the release download. If one is missing, install from source. `az update` needs `tar` and `gzip`, and no `gh`.
 - `uvx` is needed only for `az data`. Tell the user if it is missing, and continue.
 
 ## 3. Install `az`

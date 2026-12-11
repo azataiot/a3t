@@ -11,7 +11,7 @@ struct Installed {
     links: PathBuf,
     gh: PathBuf,
     log: PathBuf,
-    api: String,
+    server: ReleaseServer,
     http_log: PathBuf,
     bytes: Vec<u8>,
 }
@@ -33,7 +33,7 @@ fn installed(s: &Sandbox) -> Installed {
         links,
         gh,
         log,
-        api: fake_release_server(s),
+        server: fake_release_server(s),
         http_log: s.root.join("http.log"),
     }
 }
@@ -59,7 +59,7 @@ fn update_under_umask(s: &Sandbox, inst: &Installed, umask: &str, args: &[&str])
 fn prepared(inst: &Installed, mut cmd: std::process::Command) -> std::process::Command {
     cmd.env("PATH", path_with(&inst.gh))
         .env("A3T_RELEASE_REPO", "acme/myapp")
-        .env("A3T_RELEASE_API", &inst.api)
+        .env("A3T_RELEASE_API", &inst.server.url)
         .env_remove("FAKE_GH_NO_LOGIN");
     cmd
 }
@@ -302,7 +302,7 @@ fn a_repo_with_no_release_names_the_gh_option() {
 }
 
 #[test]
-fn a_refused_download_names_the_gh_option() {
+fn a_refused_download_asks_to_try_again_later() {
     let s = Sandbox::new();
     let inst = installed(&s);
     release(&s, "99.0.0", "az 99.0.0");
@@ -312,7 +312,26 @@ fn a_refused_download_names_the_gh_option() {
     let out = update(&s, &inst, &[]);
     assert_fails_with(
         &out,
-        "GitHub refused the download of az_99.0.0_checksums.txt (429), often a rate limit: try again later, or run az update --gh",
+        "GitHub refused the download of az_99.0.0_checksums.txt (429), often a rate limit: try again later",
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_failed_download_names_the_status() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    write(&s.root.join("during-archive.sh"), "exit 1\n");
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(
+        &out,
+        &format!(
+            "cannot download az-{}.tar.gz: the server answered 500",
+            release_target()
+        ),
     );
     assert_unchanged(&inst);
 }

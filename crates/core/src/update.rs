@@ -396,7 +396,13 @@ impl Https {
                     "{what}: for a private release repo, run az update --gh"
                 )));
             }
-            status @ (403 | 429) => return Err(refused("the release lookup", status)),
+            status @ (403 | 429) => {
+                return Err(refused(
+                    "the release lookup",
+                    status,
+                    ": try again later, or run az update --gh",
+                ));
+            }
             status => {
                 return Err(Error::new(format!(
                     "GitHub answered {status} for the releases of {source}"
@@ -439,7 +445,13 @@ impl Https {
         match resp.status().as_u16() {
             200 => {}
             status @ (403 | 429) => {
-                return Err(refused(&format!("the download of {name}"), status));
+                // gh downloads from the same asset host, so --gh is no way
+                // around a refusal here.
+                return Err(refused(
+                    &format!("the download of {name}"),
+                    status,
+                    ": try again later",
+                ));
             }
             status => {
                 return Err(Error::new(format!(
@@ -456,10 +468,10 @@ impl Https {
 }
 
 // GitHub answers 403 or 429 to an unauthenticated client past its hourly
-// limit.
-fn refused(what: &str, status: u16) -> Error {
+// limit. A gh login raises the API limit, so only the lookup names --gh.
+fn refused(what: &str, status: u16, advice: &str) -> Error {
     Error::new(format!(
-        "GitHub refused {what} ({status}), often a rate limit: try again later, or run az update --gh"
+        "GitHub refused {what} ({status}), often a rate limit{advice}"
     ))
 }
 

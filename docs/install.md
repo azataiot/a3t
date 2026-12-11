@@ -7,7 +7,7 @@ a3t needs these things:
 - macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64 and arm64.
 - `git`, for every command that reads or syncs the store.
 - `ssh-keygen` from OpenSSH, for the secrets. It makes the signing key of a machine.
-- `curl` and `tar`, for the release install. `az update` needs only `tar`.
+- `curl`, `tar` and `gzip`, for the release install. `az update` needs only `tar` and `gzip`, because `tar` unpacks the archive with `gzip`.
 - `gh`, the GitHub command line tool, only for `az update --gh` with a private release repository.
 - `uvx` from uv, only for `az data`. It runs the hub client.
 - Rust and `just`, only for a build from source.
@@ -89,7 +89,7 @@ az update <tag>       # install that release, such as v1.2.3, also an older one
 az update --gh        # download with gh, for a private release repository
 ```
 
-`az update` reads the release from the GitHub API and downloads it over HTTPS. It needs no `gh` and no login. A release build follows only HTTPS addresses, redirects included. GitHub allows a limited number of API calls an hour without a login, so a refused lookup names a wait or `--gh`.
+`az update` reads the release from the GitHub API and downloads it over HTTPS. It needs no `gh` and no login. A release build follows only HTTPS addresses, redirects included. GitHub allows a limited number of API calls an hour without a login, so a refused lookup names a wait or `--gh`. A refused download names only a wait, because `gh` downloads from the same place.
 
 `az update --gh` downloads with `gh` instead, which also reads a private release repository. A public repository needs no `gh` login with `gh` 2.96.0 or later. An older `gh` needs `gh auth login`.
 

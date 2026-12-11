@@ -399,18 +399,54 @@ done
 // <root>/http.log. When <root>/http-status holds a status code, it answers
 // each API call with that code, and <root>/download-status does the same
 // for each file. When <root>/during-archive.sh exists, it
-// runs that script before it serves an archive.
-pub fn fake_release_server(s: &Sandbox) -> String {
+// runs that script before it serves an archive, and answers 500 if the
+// script cannot run or fails. Dropping the server stops its thread.
+pub struct ReleaseServer {
+    pub url: String,
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ReleaseServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wake the accept loop so that it sees the stop.
+        let _ = std::net::TcpStream::connect(self.addr);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn fake_release_server(s: &Sandbox) -> ReleaseServer {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}");
     let root = s.root.clone();
-    let served = base.clone();
-    std::thread::spawn(move || {
+    let served = url.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let _ = serve_release(&root, &served, stream);
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            // A request that stalls fails the test instead of hanging it.
+            let timeout = Some(std::time::Duration::from_secs(30));
+            let _ = stream.set_read_timeout(timeout);
+            let _ = stream.set_write_timeout(timeout);
+            if let Err(e) = serve_release(&root, &served, stream) {
+                eprintln!("fake release server: {e}");
+            }
         }
     });
-    base
+    ReleaseServer {
+        url,
+        addr,
+        stop,
+        thread: Some(thread),
+    }
 }
 
 fn serve_release(root: &Path, base: &str, stream: std::net::TcpStream) -> std::io::Result<()> {
@@ -477,7 +513,12 @@ fn serve_release(root: &Path, base: &str, stream: std::net::TcpStream) -> std::i
         ["files", tag, name] if safe(tag) && safe(name) => {
             let script = root.join("during-archive.sh");
             if name.ends_with(".tar.gz") && script.exists() {
-                std::process::Command::new("sh").arg(&script).status()?;
+                let ran = std::process::Command::new("sh").arg(&script).status();
+                if !matches!(ran, Ok(status) if status.success()) {
+                    let why = format!("during-archive.sh failed: {ran:?}");
+                    eprintln!("fake release server: {why}");
+                    return respond(stream, 500, "", why.as_bytes());
+                }
             }
             let forced = std::fs::read_to_string(root.join("download-status")).ok();
             if let Some(code) = forced {
