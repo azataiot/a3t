@@ -2,7 +2,9 @@ use crate::{Home, Project, Store, init, rules, skills, sync};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const STAMP: &str = "a3t-hook-sync-stamp";
+// One stamp for each project, so the stop of one project never takes the
+// turn of another.
+const STAMPS: &str = "a3t-hook-sync-stamps";
 const STOP_INTERVAL: Duration = Duration::from_secs(300);
 
 // A hook never fails a session: each problem becomes one line for the agent
@@ -23,7 +25,7 @@ pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<Strin
     let mut held = Vec::new();
     step(
         "sync",
-        sync::sync(home).map(|report| held = held_lines(report)),
+        sync::sync_project(home, &project.name).map(|report| held = held_lines(report)),
     );
     // The links go through ./a3t, and come after the sync so that rules and
     // skills another machine just pushed are linked in this session.
@@ -54,10 +56,13 @@ pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<Strin
 
 pub fn stop(home: &Home, cwd: &Path) -> Vec<String> {
     let (project, mut lines) = owned(cwd);
-    if project.is_none() || !due(home) {
+    let Some(project) = project else {
+        return lines;
+    };
+    if !due(home, &project.name) {
         return lines;
     }
-    match sync::sync(home) {
+    match sync::sync_project(home, &project.name) {
         Ok(report) => lines.extend(held_lines(report)),
         Err(e) => lines.push(format!("a3t: sync failed: {e}")),
     }
@@ -111,12 +116,17 @@ fn owned(cwd: &Path) -> (Option<Project>, Vec<String>) {
     }
 }
 
-// Stop fires after every answer, so it syncs at most once per interval.
-fn due(home: &Home) -> bool {
+// Stop fires after every answer, so it syncs each project at most once per
+// interval.
+fn due(home: &Home, project: &str) -> bool {
     let Ok(git_dir) = sync::git_dir(&home.root) else {
         return false;
     };
-    let stamp = git_dir.join(STAMP);
+    let stamps = git_dir.join(STAMPS);
+    if std::fs::create_dir_all(&stamps).is_err() {
+        return false;
+    }
+    let stamp = stamps.join(project);
     let recent = std::fs::metadata(&stamp)
         .and_then(|m| m.modified())
         .is_ok_and(|at| {

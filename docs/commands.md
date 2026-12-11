@@ -7,6 +7,8 @@
 | `az setup` | Clone the store and the vault, and write the settings of this machine |
 | `az init` | Link this repo to its project folder as `./a3t` |
 | `az sync` | Commit a3t’s own changes, pull with rebase and push, for the store and the vault |
+| `az sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine. When the remote changed one of those files too, the two edits are merged in the file, and a file left with conflict markers is held back until they are gone |
+| `az sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
 | `az doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
 | `az path [--user]` | Print the folder of this project, or the folder for docs that span projects |
 | `az config get <key>` | Print a `[workflow]` value from `az.toml`, with its default |
@@ -25,7 +27,7 @@
 | `az rules install` | Link the global rules file for each agent |
 | `az hooks install` | Write the a3t hook entries into the settings of an agent |
 | `az key init`, `recovery`, `approve` | The keys of this machine |
-| `az secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault |
+| `az secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
 | `az serve` | Serve the store as web pages |
 | `az update` | Install the latest release, or the release of a tag |
 | `az hook session-start`, `az hook stop`, `az guard` | The commands that the agent hooks call |
@@ -45,6 +47,8 @@ The installer writes up to three hooks:
 - **Session start**: links the project, syncs, then links the rules, the worktree include file, the project skills and the hub skills.
 - **Stop**: syncs, at most one time in five minutes.
 - **Guard**: refuses a tool call that names a key or a decrypted secret.
+
+The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `az sync` takes every project.
 
 Session start and stop do nothing in a repo whose `az.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. A hook never fails a session: each problem becomes one line for the agent.
 

@@ -467,6 +467,8 @@ fn stored_digest(identity: &age::pq::Identity, item: &Path) -> Result<Option<Vec
 pub struct Imported {
     pub lines: Vec<String>,
     pub ok: bool,
+    // The names that the import wrote.
+    pub changed: Vec<String>,
 }
 
 // Writes each value that differs from the one in use in the layer, then
@@ -518,6 +520,7 @@ pub fn import(
         return Ok(Imported {
             ok: differ.is_empty(),
             lines,
+            changed: Vec::new(),
         });
     }
     for name in &differ {
@@ -546,6 +549,7 @@ pub fn import(
     Ok(Imported {
         ok: proven == read,
         lines,
+        changed: differ.iter().map(|n| n.to_string()).collect(),
     })
 }
 

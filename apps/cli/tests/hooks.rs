@@ -236,6 +236,67 @@ fn a_sync_conflict_at_session_start_is_one_line_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_session_hook_syncs_its_own_project_and_leaves_the_others() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.repo("myapp", A3T);
+    let home = s.a3t_home("alpha");
+    write(&home.join("projects/myapp/docs/mine/index.md"), "mine\n");
+    write(&home.join("projects/other/docs/draft/index.md"), "half\n");
+
+    let out = s.az("alpha", &repo, &["hook", "session-start"]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), "", "{}", stdout(&out));
+    let remote = remote_files(&home);
+    assert!(
+        remote.contains("projects/myapp/docs/mine/index.md"),
+        "{remote}"
+    );
+    assert!(!remote.contains("projects/other/"), "{remote}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("projects/other/docs/draft/index.md")).unwrap(),
+        "half\n"
+    );
+
+    // A plain sync takes every project.
+    assert_ok(&s.az("alpha", &s.root, &["sync"]));
+    assert!(remote_files(&home).contains("projects/other/docs/draft/index.md"));
+}
+
+#[test]
+fn a_session_hook_pulls_around_a_draft_in_another_project() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    s.setup("beta");
+    let repo = s.repo("myapp", A3T);
+    let theirs = "projects/other/docs/note/index.md";
+    let draft = "projects/other/docs/draft/index.md";
+    write(&s.a3t_home("beta").join(theirs), "beta\n");
+    assert_ok(&s.az("beta", &s.root, &["sync"]));
+    let alpha = s.a3t_home("alpha");
+    write(&alpha.join(draft), "half\n");
+    write(&alpha.join("projects/myapp/docs/mine/index.md"), "mine\n");
+
+    let out = s.az("alpha", &repo, &["hook", "session-start"]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), "", "{}", stdout(&out));
+    let remote = remote_files(&alpha);
+    assert!(
+        remote.contains("projects/myapp/docs/mine/index.md"),
+        "{remote}"
+    );
+    assert!(!remote.contains(draft), "{remote}");
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(theirs)).unwrap(),
+        "beta\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(draft)).unwrap(),
+        "half\n"
+    );
+}
+
+#[test]
 fn stop_syncs_once_inside_five_minutes() {
     let s = Sandbox::new();
     s.setup("alpha");
@@ -818,6 +879,42 @@ fn guard_follows_a_link_to_a_key() {
         &tool_input(&repo, "Bash", "{\"command\":\"cat az.toml\"}"),
     );
     assert_eq!(plain.status.code(), Some(0));
+}
+
+#[test]
+fn guard_refuses_a_key_folder_named_by_pattern_quoting_or_cd() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.repo("myapp", A3T);
+    let config = s.config_dir("alpha");
+    write(&config.join("identity"), "not a real key\n");
+    let parent = config.parent().unwrap().display().to_string();
+    let name = config.file_name().unwrap().to_string_lossy().into_owned();
+    let (head, tail) = name.split_at(1);
+
+    for command in [
+        format!("cat {parent}/{head}*/identity"),
+        format!("cat {parent}/{head}'{tail}'/identity"),
+        format!("cd {parent} && cat {name}/identity"),
+        format!("cat {parent}/{}/identity", name.to_uppercase()),
+    ] {
+        let input = tool_input(
+            &repo,
+            "Bash",
+            &serde_json::json!({ "command": command }).to_string(),
+        );
+        let out = s.az_input("alpha", &repo, &["guard"], &input);
+        assert_eq!(out.status.code(), Some(2), "{command}");
+    }
+    let plain = tool_input(
+        &repo,
+        "Bash",
+        &serde_json::json!({ "command": format!("ls {parent} && cat *.toml") }).to_string(),
+    );
+    assert_eq!(
+        s.az_input("alpha", &repo, &["guard"], &plain).status.code(),
+        Some(0)
+    );
 }
 
 #[test]

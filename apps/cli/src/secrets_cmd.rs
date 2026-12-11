@@ -1,7 +1,7 @@
 use a3t_core::secrets::crypto::Payload;
 use a3t_core::secrets::store::{self, Layer};
 use a3t_core::secrets::{dotenv, guard, keys, run};
-use a3t_core::{Error, Home, Project, Result};
+use a3t_core::{Error, Home, Project, Result, sync};
 use clap::{Args, Subcommand};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -156,7 +156,9 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
                 ),
                 None => Payload::value(read_value(&name)?),
             };
-            vec![store::set(home, &layer, &name, &payload, &machine()?)?].into()
+            let mut lines = vec![store::set(home, &layer, &name, &payload, &machine()?)?];
+            lines.extend(sync::send_secrets(home, &[layer.dir(home).join(&name)]));
+            lines.into()
         }
         SecretsAction::List { pattern } => {
             let project = Project::find(cwd).ok().map(|p| p.name);
@@ -194,14 +196,18 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             name,
             version,
             target,
-        } => vec![store::pin(home, &layer(cwd, &target)?, &name, &version)?].into(),
-        SecretsAction::Delete { name, target } => vec![store::delete(
-            home,
-            &layer(cwd, &target)?,
-            &name,
-            &machine()?,
-        )?]
-        .into(),
+        } => {
+            let layer = layer(cwd, &target)?;
+            let mut lines = vec![store::pin(home, &layer, &name, &version)?];
+            lines.extend(sync::send_secrets(home, &[layer.dir(home).join(&name)]));
+            lines.into()
+        }
+        SecretsAction::Delete { name, target } => {
+            let layer = layer(cwd, &target)?;
+            let mut lines = vec![store::delete(home, &layer, &name, &machine()?)?];
+            lines.extend(sync::send_secrets(home, &[layer.dir(home).join(&name)]));
+            lines.into()
+        }
         SecretsAction::Import {
             file,
             target,
@@ -212,8 +218,15 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
                 .map_err(|e| Error::new(format!("cannot read {}: {e}", file.display())))?;
             let entries = dotenv::parse(&text)?;
             let imported = store::import(home, &layer, &entries, &machine()?, check)?;
+            let mut lines = imported.lines;
+            // Only the secrets that this import wrote go out now.
+            if !imported.changed.is_empty() {
+                let dir = layer.dir(home);
+                let paths: Vec<_> = imported.changed.iter().map(|n| dir.join(n)).collect();
+                lines.extend(sync::send_secrets(home, &paths));
+            }
             Outcome {
-                lines: imported.lines,
+                lines,
                 code: if imported.ok { 0 } else { 1 },
             }
         }
