@@ -31,24 +31,25 @@ lint = "just lint"
 
 Run `ag config check` to validate the nearest project file offline. Use `ag config check --file PATH` to check a specific file. Export the schema with `ag config schema`. [Configuration format](specs/az-toml/README.md)
 
-### Worktree creation with w3
+### Worktrees
 
-`workflow.base` sets the pull request target. To choose the starting commit for `w3 add`, set the w3 option in the same `ag.toml`.
+`[git.worktree]` sets where `ag worktree add` puts a new worktree and where its branch starts. `workflow.base` stays the pull request target.
 
 ```toml
-[w3.add]
+[git.worktree]
+path = "~/.worktrees/{repo}/{name}"
 base = "origin/main"
 ```
 
 This uses the last fetched `origin/main`. Fetch first when you need the latest remote commit.
-With no base override, w3 uses the current checkout’s `HEAD`.
+With no base, a new branch starts at the current checkout’s `HEAD`. The former `[w3]` table still works, below `[git.worktree]`. [Worktrees](worktree.md) has every setting.
 
 ### Settings files
 
 | File | What it holds | Written by |
 |---|---|---|
 | `~/.a3t/config.toml` | the machine name, the two remotes, the own web address of this machine | `ag setup` |
-| `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name | `ag setup --owner`, `--hub-*` |
+| `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name; your worktree defaults under `[wt]` | `ag setup --owner`, `--hub-*`; `[wt]` by hand |
 | `~/.a3t/user/settings.toml` | the web address for every machine. It syncs with the store | `ag setup --web-url` |
 
 ### Environment variables
@@ -59,6 +60,7 @@ With no base override, w3 uses the current checkout’s `HEAD`.
 | `A3T_CONFIG_DIR` | the folder of the keys and of your settings, in place of `~/.config/a3t`. On macOS each folder has its own key in the keychain |
 | `A3T_MACHINE` | the machine name that `ag setup` records, in place of the short host name |
 | `A3T_AGENT` | the agent name on replies and hand-off records |
+| `A3T_WT_*` | the settings of `ag worktree`: see [Worktrees](worktree.md#settings) |
 | `A3T_RELEASE_REPO` | the `owner/name` repository for `ag update` (build time in release builds, also run time in debug builds) |
 | `A3T_RELEASE_API` | the release API for `ag update`, in place of `https://api.github.com` (debug builds only, for tests) |
 

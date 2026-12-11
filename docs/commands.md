@@ -11,6 +11,8 @@
 | `ag sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
 | `ag doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
 | `ag path [--user]` | Print the folder of this project, or the folder for docs that span projects |
+| `ag worktree list`, `add`, `cp`, `cd`, `remove` | Git worktrees of this repo, also as `ag wt`. See [Worktrees](worktree.md) |
+| `ag shell zsh`, `bash`, `fish` | Print the shell code that makes `ag wt cd` change directory and completes every command |
 | `ag config get <key>` | Print a `[workflow]` value from `ag.toml`, with its default |
 | `ag config check [--file PATH]`, `ag config schema` | Validate project settings or print the bundled schema |
 | `ag url <doc>` | Print the web address of a doc |

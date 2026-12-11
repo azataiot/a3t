@@ -35,6 +35,7 @@ pub mod sync;
 pub mod ui_feedback;
 pub mod update;
 pub mod user_settings;
+pub mod worktree;
 pub mod worktree_include;
 
 pub use error::{Error, ErrorKind, Result};
