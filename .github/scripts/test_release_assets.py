@@ -47,6 +47,9 @@ class MakeLatest(unittest.TestCase):
 class Archives(unittest.TestCase):
     def test_every_release_target_has_an_archive(self):
         self.assertEqual(sorted(release_assets.ARCHIVES), [
+            "ag-aarch64-apple-darwin.tar.gz",
+            "ag-aarch64-unknown-linux-gnu.tar.gz",
+            "ag-x86_64-unknown-linux-gnu.tar.gz",
             "az-aarch64-apple-darwin.tar.gz",
             "az-aarch64-unknown-linux-gnu.tar.gz",
             "az-x86_64-unknown-linux-gnu.tar.gz",
@@ -60,6 +63,12 @@ class Archives(unittest.TestCase):
             lines = release_assets.checksums(directory).decode().splitlines()
         self.assertEqual([line.split("  ")[1] for line in lines],
                          list(release_assets.ARCHIVES))
+
+    def test_release_without_the_legacy_az_archives_is_refused(self):
+        names = [n for n in release_assets.ARCHIVES if not n.startswith("az-")]
+        info = {"assets": [{"name": n} for n in (*names, "az_1.2.3_checksums.txt")]}
+        with self.assertRaises(ValueError):
+            release_assets.verify_assets("v1.2.3", info, "az_1.2.3_checksums.txt", None)
 
     def test_release_without_the_linux_arm64_archive_is_refused(self):
         names = [n for n in release_assets.ARCHIVES if "aarch64-unknown-linux" not in n]

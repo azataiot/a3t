@@ -246,7 +246,7 @@ pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
                 line.push_str(&format!(", {m}"));
             }
             if absent {
-                line.push_str(". Run `az skills install --all`");
+                line.push_str(". Run `ag skills install --all`");
             }
             line
         })

@@ -1,5 +1,5 @@
 use crate::secrets_cmd::Outcome;
-use a3t_core::{
+use ag_core::{
     Home, Project, Result, hook, hooks_install, memory, permissions_install, rules, skills,
 };
 use clap::Subcommand;
@@ -39,7 +39,7 @@ pub enum HooksAction {
         /// Also the permission rules for the store and az
         #[arg(long)]
         permissions: bool,
-        /// Also the link to the global rules file, as `az rules install`
+        /// Also the link to the global rules file, as `ag rules install`
         #[arg(long)]
         rules: bool,
     },
@@ -130,7 +130,7 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
         permissions,
         rules: link_rules,
     } = action;
-    let user_home = a3t_core::home::user_home()?;
+    let user_home = ag_core::home::user_home()?;
     let agents = chosen_agents(agent, all)?;
     // Every change is judged before the first write, so a refusal
     // leaves each agent as it was.
@@ -152,7 +152,7 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
     for &agent in agents.iter().filter(|_| link_rules) {
         let target = rules::global_target(agent, &user_home);
         if edits.touches(&target) {
-            return Err(a3t_core::Error::new(format!(
+            return Err(ag_core::Error::new(format!(
                 "{} is one file with a settings file of this install, so nothing was written",
                 target.display()
             )));
@@ -169,7 +169,7 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
 
 pub fn rules(home: &Home, action: RulesAction) -> Result<Vec<String>> {
     let RulesAction::Install { agent, all } = action;
-    let user_home = a3t_core::home::user_home()?;
+    let user_home = ag_core::home::user_home()?;
     chosen_agents(agent, all)?
         .into_iter()
         .map(|agent| rules::install_global(home, agent, &user_home))
@@ -239,7 +239,7 @@ pub fn memory(home: &Home, cwd: &Path, action: MemoryAction) -> Result<Vec<Strin
 
 pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<String>> {
     if let SkillsAction::Install { agent, all } = action {
-        let user_home = a3t_core::home::user_home()?;
+        let user_home = ag_core::home::user_home()?;
         return skills::install_global(home, &chosen_agents(agent, all)?, &user_home);
     }
     let project = Project::find(cwd)?;
@@ -254,7 +254,7 @@ fn chosen_agents(agent: Option<String>, all: bool) -> Result<Vec<hooks_install::
     match (agent, all) {
         (Some(name), false) => Ok(vec![hooks_install::Agent::parse(&name)?]),
         (None, true) => Ok(hooks_install::AGENTS.to_vec()),
-        _ => Err(a3t_core::Error::new(
+        _ => Err(ag_core::Error::new(
             "name one agent (claude, codex, agy, grok) or pass --all",
         )),
     }

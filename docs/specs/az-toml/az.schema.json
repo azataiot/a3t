@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-04/schema#",
-  "title": "az.toml project configuration",
+  "title": "ag.toml project configuration",
   "type": "object",
   "properties": {
     "version": {

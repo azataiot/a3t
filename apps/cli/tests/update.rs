@@ -20,7 +20,7 @@ struct Installed {
 fn installed(s: &Sandbox) -> Installed {
     let bin = s.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_az"), bin.join("az")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_ag"), bin.join("az")).unwrap();
     let links = s.root.join("links");
     std::fs::create_dir_all(&links).unwrap();
     for name in ["az", "a3t"] {
@@ -151,10 +151,11 @@ fn an_update_replaces_the_real_file_and_keeps_the_old_bytes_as_az_previous() {
     assert_eq!(
         stdout(&out),
         format!(
-            "updated az {CURRENT} -> 99.0.0 in {} (previous kept as az.previous)\n\
-             next: az hooks install --all --permissions, az rules install --all, az skills install --all, then az doctor\n\
-             restart az serve if it runs from this binary",
-            inst.real.display()
+            "updated ag {CURRENT} -> 99.0.0 in {real} (previous kept as az.previous)\n\
+             no ag beside {real}: run az migrate to add it\n\
+             next: ag hooks install --all --permissions, ag rules install --all, ag skills install --all, then ag doctor\n\
+             restart ag serve if it runs from this binary",
+            real = inst.real.display()
         )
     );
     assert_eq!(std::fs::read(dir.join("az.previous")).unwrap(), inst.bytes);
@@ -189,7 +190,7 @@ fn an_update_needs_no_gh_on_path() {
         .unwrap();
     assert_ok(&out);
     assert!(
-        stdout(&out).starts_with(&format!("updated az {CURRENT} -> 99.0.0 in ")),
+        stdout(&out).starts_with(&format!("updated ag {CURRENT} -> 99.0.0 in ")),
         "{}",
         stdout(&out)
     );
@@ -209,15 +210,18 @@ fn with_gh_an_update_downloads_with_gh() {
     assert_eq!(http_log(&inst), "");
     let log = gh_log(&inst);
     let downloads: Vec<&str> = log.lines().filter(|l| l.contains("download")).collect();
-    assert_eq!(downloads.len(), 2, "{log}");
+    // The ag archive first; a release from before the rename has only az.
+    assert_eq!(downloads.len(), 3, "{log}");
     assert!(
         downloads.iter().all(|l| l.contains("--repo acme/myapp")),
         "{log}"
     );
     assert!(
-        downloads[1].starts_with("release download v99.0.0 "),
+        downloads[1].starts_with("release download v99.0.0 ")
+            && downloads[1].contains("--pattern ag-"),
         "{log}"
     );
+    assert!(downloads[2].contains("--pattern az-"), "{log}");
     assert!(!log.contains("view"), "{log}");
 }
 
@@ -237,7 +241,7 @@ fn with_gh_a_wrong_hash_leaves_the_binary() {
     let out = update(&s, &inst, &["--gh"]);
     assert_fails_with(
         &out,
-        &format!("{archive} does not match its checksum: az is unchanged"),
+        &format!("{archive} does not match its checksum: ag is unchanged"),
     );
     assert_unchanged(&inst);
 }
@@ -252,7 +256,13 @@ fn a_release_with_no_archive_for_this_platform_leaves_the_binary() {
     std::fs::remove_file(dir.join(&archive)).unwrap();
 
     let out = update(&s, &inst, &[]);
-    assert_fails_with(&out, &format!("release v99.0.0 has no {archive}"));
+    assert_fails_with(
+        &out,
+        &format!(
+            "release v99.0.0 has no ag-{target}.tar.gz or {archive}",
+            target = release_target()
+        ),
+    );
     assert_unchanged(&inst);
 }
 
@@ -283,7 +293,7 @@ fn a_missing_tag_names_the_gh_option_for_a_private_repo() {
     let out = update(&s, &inst, &["v42.0.0"]);
     assert_fails_with(
         &out,
-        "release v42.0.0 is not in acme/myapp: for a private release repo, run az update --gh",
+        "release v42.0.0 is not in acme/myapp: for a private release repo, run ag update --gh",
     );
     assert_unchanged(&inst);
 }
@@ -296,7 +306,7 @@ fn a_repo_with_no_release_names_the_gh_option() {
     let out = update(&s, &inst, &["--check"]);
     assert_fails_with(
         &out,
-        "acme/myapp has no release: for a private release repo, run az update --gh",
+        "acme/myapp has no release: for a private release repo, run ag update --gh",
     );
     assert_unchanged(&inst);
 }
@@ -347,7 +357,7 @@ fn a_rate_limit_names_the_gh_option() {
     let out = update(&s, &inst, &[]);
     assert_fails_with(
         &out,
-        "GitHub refused the release lookup (403), often a rate limit: try again later, or run az update --gh",
+        "GitHub refused the release lookup (403), often a rate limit: try again later, or run ag update --gh",
     );
     assert_unchanged(&inst);
 }
@@ -363,7 +373,7 @@ fn check_prints_both_versions_and_changes_no_file() {
     assert_ok(&out);
     assert_eq!(
         stdout(&out),
-        format!("az {CURRENT} is installed, the latest release is 99.0.0")
+        format!("ag {CURRENT} is installed, the latest release is 99.0.0")
     );
     assert_unchanged(&inst);
     assert!(!http_log(&inst).contains(".tar.gz"), "{}", http_log(&inst));
@@ -379,7 +389,13 @@ fn no_tag_and_no_newer_release_changes_nothing() {
 
     let out = update(&s, &inst, &[]);
     assert_ok(&out);
-    assert_eq!(stdout(&out), format!("az {CURRENT} is the latest release"));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "ag {CURRENT} is the latest release\nno ag beside {}: run az migrate to add it",
+            inst.real.display()
+        )
+    );
     assert_unchanged(&inst);
 }
 
@@ -394,14 +410,14 @@ fn an_older_tag_installs() {
     let out = update(&s, &inst, &["v0.0.1"]);
     assert_ok(&out);
     assert!(
-        stdout(&out).starts_with(&format!("updated az {CURRENT} -> 0.0.1 in ")),
+        stdout(&out).starts_with(&format!("updated ag {CURRENT} -> 0.0.1 in ")),
         "{}",
         stdout(&out)
     );
     // An older release can lack the newer flags, so the advice names none.
     assert!(
         stdout(&out).contains(
-            "\nnext: az hooks install --all, az rules install --all, az skills install --all, then az doctor\n"
+            "\nnext: ag hooks install --all, ag rules install --all, ag skills install --all, then ag doctor\n"
         ),
         "{}",
         stdout(&out)
@@ -419,7 +435,7 @@ fn the_current_tag_changes_nothing() {
 
     let out = update(&s, &inst, &[&format!("v{CURRENT}")]);
     assert_ok(&out);
-    assert_eq!(stdout(&out), format!("az {CURRENT} is already installed"));
+    assert_eq!(stdout(&out), format!("ag {CURRENT} is already installed"));
     assert_unchanged(&inst);
 }
 
@@ -447,7 +463,7 @@ fn a_wrong_hash_leaves_the_binary_and_no_temp_folder() {
     let out = update(&s, &inst, &[]);
     assert_fails_with(
         &out,
-        &format!("{archive} does not match its checksum: az is unchanged"),
+        &format!("{archive} does not match its checksum: ag is unchanged"),
     );
     assert_unchanged(&inst);
     assert!(!s.root.join("ran-99.0.0").exists());
@@ -463,7 +479,7 @@ fn a_binary_that_prints_another_version_leaves_the_binary_and_no_temp_folder() {
     let out = update(&s, &inst, &[]);
     assert_fails_with(
         &out,
-        "the new az printed az 98.0.0, not az 99.0.0: az is unchanged",
+        "the new az printed az 98.0.0, not az 99.0.0: ag is unchanged",
     );
     assert_unchanged(&inst);
 }
@@ -534,7 +550,7 @@ fn a_folder_that_is_not_writable_names_the_owner() {
     assert_fails_with(
         &out,
         &format!(
-            "cannot write {}: run az update as the owner of {}",
+            "cannot write {}: run ag update as the owner of {}",
             dir.display(),
             inst.real.display()
         ),
@@ -557,7 +573,7 @@ fn a_source_build_names_just_update() {
         .unwrap();
     assert_fails_with(
         &out,
-        "this az is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
+        "this ag is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
     );
     assert_unchanged(&inst);
     assert_eq!(gh_log(&inst), "");
@@ -573,7 +589,7 @@ fn with_gh_the_folder_for_downloads_is_private_under_a_group_umask() {
 
     let out = update_under_umask(&s, &inst, "0002", &["--gh"]);
     assert_ok(&out);
-    assert_eq!(gh_dir_modes(&s), ["700", "700"]);
+    assert_eq!(gh_dir_modes(&s), ["700", "700", "700"]);
 }
 
 #[test]
@@ -619,7 +635,7 @@ fn a_second_update_during_the_download_stops_and_keeps_az_previous() {
     assert_fails_with(
         &out,
         &format!(
-            "another update replaced {} while this one ran: run az --version to see the installed version",
+            "another update replaced {} while this one ran: run ag --version to see the installed version",
             inst.real.display()
         ),
     );
@@ -650,7 +666,7 @@ fn check_works_in_a_folder_that_is_not_writable() {
     assert_ok(&out);
     assert_eq!(
         stdout(&out),
-        format!("az {CURRENT} is installed, the latest release is 99.0.0")
+        format!("ag {CURRENT} is installed, the latest release is 99.0.0")
     );
     assert_unchanged(&inst);
     assert_eq!(names(&s.tmp()), Vec::<String>::new());
@@ -669,4 +685,103 @@ fn a_tag_with_a_leading_zero_is_refused() {
     assert_unchanged(&inst);
     assert_eq!(gh_log(&inst), "");
     assert_eq!(http_log(&inst), "");
+}
+
+// Release v<version> as built from the rename on: `ag-<target>.tar.gz` holds
+// `ag` and `az`, and the same files also ship as `az-<target>.tar.gz` for
+// an `az update` from before the rename.
+fn release_with_ag(s: &Sandbox, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = s.root.join("releases").join(format!("v{version}"));
+    let staging = s.root.join("staging").join(format!("ag-{version}"));
+    for name in ["ag", "az"] {
+        write(
+            &staging.join(name),
+            &format!("#!/bin/sh\necho \"{name} {version}\"\n"),
+        );
+        std::fs::set_permissions(staging.join(name), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sums = String::new();
+    for prefix in ["ag", "az"] {
+        let archive = format!("{prefix}-{}.tar.gz", release_target());
+        let out = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(dir.join(&archive))
+            .arg("-C")
+            .arg(&staging)
+            .args(["ag", "az"])
+            .output()
+            .unwrap();
+        assert_ok(&out);
+        let hash = sha256_hex(&std::fs::read(dir.join(&archive)).unwrap());
+        sums.push_str(&format!("{hash}  {archive}\n"));
+    }
+    std::fs::write(dir.join(format!("az_{version}_checksums.txt")), sums).unwrap();
+    dir
+}
+
+#[test]
+fn version_names_the_command_by_the_name_it_was_called_by() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    std::os::unix::fs::symlink(&inst.real, inst.links.join("ag")).unwrap();
+    assert_eq!(version(&s, &inst, "ag"), format!("ag {CURRENT}"));
+    assert_eq!(version(&s, &inst, "az"), format!("az {CURRENT}"));
+}
+
+#[test]
+fn an_az_install_takes_the_ag_binary_of_a_release_with_both() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release_with_ag(&s, "99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &[]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains(&format!(
+            "no ag beside {}: run az migrate to add it",
+            inst.real.display()
+        )),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&inst.real).unwrap(),
+        "#!/bin/sh\necho \"ag 99.0.0\"\n"
+    );
+    let archive = format!("ag-{}.tar.gz", release_target());
+    assert!(
+        http_log(&inst).contains(&format!("/download/v99.0.0/{archive}")),
+        "{}",
+        http_log(&inst)
+    );
+}
+
+#[test]
+fn an_older_copy_beside_the_updated_binary_becomes_a_link_to_it() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = inst.real.parent().unwrap().to_path_buf();
+    // An install from the ag archive: `ag` and a copy named `az`.
+    std::fs::rename(&inst.real, dir.join("ag")).unwrap();
+    std::fs::copy(dir.join("ag"), &inst.real).unwrap();
+    std::os::unix::fs::symlink(dir.join("ag"), inst.links.join("ag")).unwrap();
+    release_with_ag(&s, "99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = run(&s, &inst, "ag", &["update"]).output().unwrap();
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains(&format!("{} now links to ag", inst.real.display())),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(std::fs::read_link(&inst.real).unwrap(), PathBuf::from("ag"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("ag")).unwrap(),
+        "#!/bin/sh\necho \"ag 99.0.0\"\n"
+    );
 }

@@ -21,7 +21,7 @@
 {% if filtered %}
 {% if !docs_unread %}{% call m::empty("No doc matches this filter.", "") %}{% endcall %}{% else %}{% call m::empty("No doc that could be read matches this filter.", "") %}{% endcall %}{% endif %}
 {% else %}
-{% if !docs_unread %}{% call m::empty("No docs yet. Write one in this project's a3t folder.", "az path") %}{% endcall %}{% else %}{% call m::empty("No doc could be read.", "") %}{% endcall %}{% endif %}
+{% if !docs_unread %}{% call m::empty("No docs yet. Write one in this project's a3t folder.", "ag path") %}{% endcall %}{% else %}{% call m::empty("No doc could be read.", "") %}{% endcall %}{% endif %}
 {% endif %}
 {% else %}
 <ul class="list">{% for r in docs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>

@@ -124,7 +124,7 @@ fn session_start_does_not_wait_for_an_input_that_never_closes() {
     let start = s.repo("start", A3T);
     let mut child = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "alpha",
             &start,
             &["hook", "session-start"],
@@ -173,7 +173,7 @@ fn a_store_value_of_another_tool_is_not_a3ts_and_doctor_shows_it() {
     assert_eq!(guard.status.code(), Some(2));
     let doctor = stdout(&s.az("alpha", &repo, &["doctor"]));
     assert!(
-        doctor.contains("store: \"a3\", a3t does not act in this repo"),
+        doctor.contains("store: \"a3\", ag does not act in this repo"),
         "{doctor}"
     );
 }

@@ -1,5 +1,5 @@
 [package]
-name = "a3t-core"
+name = "ag-core"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

@@ -31,7 +31,7 @@ fn check_and_export_work_outside_git_without_a_store() {
 
     let out = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "east",
             &child,
             &["config", "schema"],

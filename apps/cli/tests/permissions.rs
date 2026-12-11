@@ -318,7 +318,7 @@ fn install_refuses_a_store_path_with_a_pattern_character() {
     let store = s.root.join("home/st*re");
     let out = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "alpha",
             &s.root,
             &["hooks", "install", "claude", "--permissions"],
@@ -381,7 +381,7 @@ fn doctor_names_the_agent_whose_permissions_are_missing() {
     let before = stdout(&s.az("alpha", &s.root, &["doctor"]));
     assert!(
         before.contains(
-            "claude permissions: missing store, az, secrets, run `az hooks install claude --permissions`"
+            "claude permissions: missing store, az, secrets, run `ag hooks install claude --permissions`"
         ),
         "{before}"
     );
@@ -397,7 +397,7 @@ fn doctor_names_the_agent_whose_permissions_are_missing() {
     );
     assert!(
         after.contains(
-            "codex permissions: missing store, az, run `az hooks install codex --permissions`"
+            "codex permissions: missing store, az, run `ag hooks install codex --permissions`"
         ),
         "{after}"
     );
@@ -543,7 +543,7 @@ fn a_pattern_character_above_the_home_folder_is_no_problem() {
     let home = s.root.join("h[1]");
     let out = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "alpha",
             &s.root,
             &["hooks", "install", "claude", "--permissions"],
@@ -741,7 +741,7 @@ fn codex_home_names_the_profile_that_install_and_doctor_use() {
     std::fs::create_dir_all(&profile).unwrap();
     write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
     let az = |args: &[&str]| {
-        s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, args)
+        s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, args)
             .env("CODEX_HOME", &profile)
             .output()
             .unwrap()
@@ -858,7 +858,7 @@ fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
     std::fs::create_dir_all(&profile).unwrap();
     write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
     let az = |args: &[&str]| {
-        s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, args)
+        s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, args)
             .env("CLAUDE_CONFIG_DIR", &profile)
             .output()
             .unwrap()
@@ -928,7 +928,7 @@ fn a_rules_link_onto_its_own_source_is_refused() {
 
     let out = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "alpha",
             &s.root,
             &["hooks", "install", "codex", "--rules"],

@@ -11,7 +11,7 @@ pub struct Remotes {
 }
 
 // A flag that is not given keeps what config.toml holds, so a later
-// `az setup --web-url` never swaps the remotes of a machine set up before.
+// `ag setup --web-url` never swaps the remotes of a machine set up before.
 pub fn remotes(
     home: &Home,
     store: Option<String>,
@@ -26,7 +26,7 @@ pub fn remotes(
         });
     }
     // a3t has no remote of its own: the store and the vault are the user's.
-    const FIRST_RUN: &str = "this machine is not set up yet. Run `az setup --store-remote <url> --vault-remote <url>`, or with `--no-vault` in place of the vault";
+    const FIRST_RUN: &str = "this machine is not set up yet. Run `ag setup --store-remote <url> --vault-remote <url>`, or with `--no-vault` in place of the vault";
     match (store, vault, no_vault) {
         (Some(store), vault @ Some(_), false) => Ok(Remotes { store, vault }),
         (Some(store), _, true) => Ok(Remotes { store, vault: None }),
@@ -114,7 +114,7 @@ pub fn setup(
         && stored
     {
         report.push(format!(
-            "the store holds the web address {url}, `az sync` sends it to the other machines"
+            "the store holds the web address {url}, `ag sync` sends it to the other machines"
         ));
     }
     Ok(report)

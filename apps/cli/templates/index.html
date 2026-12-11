@@ -14,7 +14,7 @@
 {% call m::unread(unread, "this list") %}{% endcall %}
 {% if empty_store %}
 <section>
-{% call m::empty("No docs yet. Link a repo to the store and write a doc in its a3t folder.", "az init") %}{% endcall %}
+{% call m::empty("No docs yet. Link a repo to the store and write a doc in its a3t folder.", "ag init") %}{% endcall %}
 </section>
 {% else %}
 
@@ -48,7 +48,7 @@
 <section aria-labelledby="projects">
 <div class="sec"><h2 id="projects">Projects</h2><span class="count">{{ projects.len() }}</span></div>
 {% if projects.is_empty() %}
-{% call m::empty("No projects yet. Run this in a repo that names its project in az.toml.", "az init") %}{% endcall %}
+{% call m::empty("No projects yet. Run this in a repo that names its project in az.toml.", "ag init") %}{% endcall %}
 {% else %}
 <div class="projects">
 {% for p in projects %}
@@ -64,7 +64,7 @@
 <section aria-labelledby="yours">
 <div class="sec"><h2 id="yours">Your docs</h2>{% if !user_docs.is_empty() %}<span class="count">{{ user_docs.len() }}</span>{% endif %}</div>
 {% if user_docs.is_empty() %}
-{% call m::empty("Docs that span projects, such as handoffs, live here.", "az path --user") %}{% endcall %}
+{% call m::empty("Docs that span projects, such as handoffs, live here.", "ag path --user") %}{% endcall %}
 {% else %}
 <ul class="list">{% for r in user_docs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
 {% endif %}

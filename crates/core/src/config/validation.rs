@@ -2,6 +2,7 @@
 mod tests;
 
 use super::diagnostics;
+use crate::project::{CONFIG_FILE, LEGACY_CONFIG_FILE};
 use crate::{Error, Project, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ pub fn check(cwd: &Path, file: Option<&Path>) -> Result<PathBuf> {
         Some(file) => cwd.join(file),
         None => Project::find_file(cwd).ok_or_else(|| {
             Error::not_found(format!(
-                "no az.toml in {} or any parent folder",
+                "no {CONFIG_FILE} (or {LEGACY_CONFIG_FILE}) in {} or any parent folder",
                 cwd.display()
             ))
         })?,

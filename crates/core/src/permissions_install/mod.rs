@@ -14,10 +14,10 @@ pub(crate) struct Places {
 
 // The names a3t installs under, and the secrets verbs that change what the
 // vault holds or which version is in use. These prompt in every agent.
-// `az secrets run` and `az key` stay allowed on purpose: the owner chose
+// `ag secrets run` and `ag key` stay allowed on purpose: the owner chose
 // no prompt for them, so an agent can run any program with the secrets and
 // approve the key of a machine.
-pub(crate) const BINS: [&str; 2] = ["az", "a3t"];
+pub(crate) const BINS: [&str; 3] = ["ag", "az", "a3t"];
 pub(crate) const SECRET_CHANGES: [&str; 5] = ["set", "delete", "rotate", "import", "use"];
 pub(crate) const SECRET_CHANGES_NO_ARGS: [&str; 1] = ["rotate"];
 
@@ -140,7 +140,7 @@ pub fn plan(edits: &mut Edits, home: &Home, agent: Agent, user_home: &Path) -> R
     })
 }
 
-/// One `az doctor` line for each agent that has permission rules.
+/// One `ag doctor` line for each agent that has permission rules.
 pub fn doctor_lines(home: &Home, user_home: &Path) -> Vec<String> {
     let places = Places::new(home, user_home);
     let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
@@ -177,7 +177,7 @@ pub fn doctor_lines(home: &Home, user_home: &Path) -> Vec<String> {
                 format!("{name} permissions: {}", all.join(", "))
             } else {
                 format!(
-                    "{name} permissions: missing {}, run `az hooks install {name} --permissions`",
+                    "{name} permissions: missing {}, run `ag hooks install {name} --permissions`",
                     missing.join(", ")
                 )
             })

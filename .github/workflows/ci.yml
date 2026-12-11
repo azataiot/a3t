@@ -71,7 +71,7 @@ jobs:
         run: |
           set -o pipefail
           log=$(mktemp)
-          cargo test -p a3t-cli --test web -- --ignored --exact saving_after_a_document_edit_focuses_the_inserted_question | tee "$log"
+          cargo test -p ag-cli --test web -- --ignored --exact saving_after_a_document_edit_focuses_the_inserted_question | tee "$log"
           grep -q '1 passed;' "$log"
 
   release-workspace:

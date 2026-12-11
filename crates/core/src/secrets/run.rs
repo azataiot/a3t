@@ -118,7 +118,7 @@ pub fn run(
     }
 }
 
-// The folder of decrypted file secrets, and the signals that az must outlive
+// The folder of decrypted file secrets, and the signals that ag must outlive
 // to remove it.
 struct FileSecrets {
     temp: TempDir,
@@ -127,7 +127,7 @@ struct FileSecrets {
 
 impl FileSecrets {
     // The handlers come first: from the first plain byte on disk, no signal
-    // can end az before it removes the folder.
+    // can end ag before it removes the folder.
     fn create() -> Result<FileSecrets> {
         let signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGCHLD])?;
         let temp = TempDir::create()?;

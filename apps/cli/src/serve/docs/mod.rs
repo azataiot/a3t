@@ -7,8 +7,8 @@ pub(super) use listings::{index, project, sheet};
 pub(super) use page::doc_page;
 
 use super::{App, shown};
-use a3t_core::docs::Scope;
-use a3t_core::{Home, comments, docs};
+use ag_core::docs::Scope;
+use ag_core::{Home, comments, docs};
 use axum::Router;
 use axum::routing::{get, post};
 use serde::Deserialize;

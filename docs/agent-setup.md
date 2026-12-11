@@ -1,11 +1,11 @@
-# Set up a3t with an agent
+# Set up ag with an agent
 
-Install a3t and set it up on this machine. Do the steps in order. The pages in [docs](https://github.com/azataiot/a3t/tree/main/docs) explain each command in full.
+Install ag and set it up on this machine. Do the steps in order. The pages in [docs](https://github.com/azataiot/ag/tree/main/docs) explain each command in full.
 
 ## Rules
 
 - Get each value in the table below from the user, or propose one and use it after the user agrees. Never use a URL, a name or a key that the user did not give or accept.
-- Never print a secret value. Never read the key files of this machine or the files in the vault. The a3t guard hook refuses such a read after step 6.
+- Never print a secret value. Never read the key files of this machine or the files in the vault. The ag guard hook refuses such a read after step 6.
 - Run each command, then read its output. If a command fails, stop and show the user the error and the command.
 - Create a git repository only with the user's yes.
 - At the end, give the user the report from step 9.
@@ -44,9 +44,9 @@ uname -s -m
 
 | Output | Install from |
 |---|---|
-| `Darwin arm64` | the release archive `az-aarch64-apple-darwin.tar.gz` |
-| `Linux x86_64` | the release archive `az-x86_64-unknown-linux-gnu.tar.gz` |
-| `Linux aarch64` | the release archive `az-aarch64-unknown-linux-gnu.tar.gz` |
+| `Darwin arm64` | the release archive `ag-aarch64-apple-darwin.tar.gz` |
+| `Linux x86_64` | the release archive `ag-x86_64-unknown-linux-gnu.tar.gz` |
+| `Linux aarch64` | the release archive `ag-aarch64-unknown-linux-gnu.tar.gz` |
 | anything else | source |
 
 ## 2. Check the requirements
@@ -56,60 +56,61 @@ for c in git ssh-keygen curl tar gzip uvx; do command -v "$c" >/dev/null && echo
 ```
 
 - `git` and `ssh-keygen` are required. If one is missing, stop and tell the user.
-- `curl`, `tar` and `gzip` are required for the release download. If one is missing, install from source. `az update` needs `tar` and `gzip`, and no `gh`.
-- `uvx` is needed only for `az data`. Tell the user if it is missing, and continue.
+- `curl`, `tar` and `gzip` are required for the release download. If one is missing, install from source. `ag update` needs `tar` and `gzip`, and no `gh`.
+- `uvx` is needed only for `ag data`. Tell the user if it is missing, and continue.
 
-## 3. Install `az`
+## 3. Install `ag`
 
-Another tool can also be named `az`, such as the Azure CLI. Look at the version line:
+Other tools can also be named `ag` or `az`, such as The Silver Searcher and the Azure CLI. Look at the version line:
 
 ```bash
-az --version
+ag --version
 ```
 
-- If it prints one line of the form `az 1.2.3`, a3t is installed. Skip to step 4.
-- If it prints something else, another `az` is on `PATH`. Tell the user. Install a3t, and make sure that `~/.local/bin` comes first on `PATH`.
+- If it prints one line of the form `ag 1.2.3`, ag is installed. Skip to step 4.
+- If `az --version` prints one line of the form `az 1.2.3`, an install from before the rename is there. Run `az update`, then `az migrate --yes`, and skip to step 4.
+- If it prints something else, another `ag` is on `PATH`. Tell the user. Install ag, and make sure that `~/.local/bin` comes first on `PATH`.
 
-Run the block for your platform as one command. It downloads the release, examines the checksum and installs the binary.
+Run the block for your platform as one command. It downloads the release, examines the checksum and installs the binary as `ag`, with the link `az` that the agent hooks call.
 
 macOS, Apple silicon:
 
 ```bash
-d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-aarch64-apple-darwin.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && shasum -a 256 --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-aarch64-apple-darwin.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/ag/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/ag/releases/download/$tag && curl -fsSLO "$base/ag-aarch64-apple-darwin.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && shasum -a 256 --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf ag-aarch64-apple-darwin.tar.gz ag && mkdir -p ~/.local/bin && mv ag ~/.local/bin/ag && ln -sf ag ~/.local/bin/az
 ```
 
 Linux, x86_64:
 
 ```bash
-d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-x86_64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/ag/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/ag/releases/download/$tag && curl -fsSLO "$base/ag-x86_64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf ag-x86_64-unknown-linux-gnu.tar.gz ag && mkdir -p ~/.local/bin && mv ag ~/.local/bin/ag && ln -sf ag ~/.local/bin/az
 ```
 
 Linux, arm64:
 
 ```bash
-d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-aarch64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-aarch64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/ag/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/ag/releases/download/$tag && curl -fsSLO "$base/ag-aarch64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf ag-aarch64-unknown-linux-gnu.tar.gz ag && mkdir -p ~/.local/bin && mv ag ~/.local/bin/ag && ln -sf ag ~/.local/bin/az
 ```
 
-If the checksum line does not say `OK`, stop and tell the user. If `curl` finds no release, install from source.
+If the checksum line does not say `OK`, stop and tell the user. If `curl` finds no `ag` archive, the latest release is from before the rename: use `az` in place of `ag` in the archive name and in the commands of this page. If `curl` finds no release, install from source.
 
 From source. It needs Rust and `just`:
 
 ```bash
-git clone https://github.com/azataiot/a3t.git ~/a3t-src && cd ~/a3t-src && just install
+git clone https://github.com/azataiot/ag.git ~/ag-src && cd ~/ag-src && just install
 ```
 
-Then examine the result. The agent hooks call `az` by name, so this `az` must be the first on `PATH`:
+Then examine the result. The agent hooks call `az` by name, and you call `ag`, so both must be the first on `PATH`:
 
 ```bash
-command -v az && az --version
+command -v ag && ag --version && command -v az && az --version
 ```
 
-The path must be `~/.local/bin/az`, and the version line must read `az 1.2.3` with the real numbers. If not, tell the user to put `~/.local/bin` first on `PATH` in their shell profile. Do not edit the profile without their yes.
+The paths must be `~/.local/bin/ag` and `~/.local/bin/az`, and the version lines must read `ag 1.2.3` and `az 1.2.3` with the real numbers. If not, tell the user to put `~/.local/bin` first on `PATH` in their shell profile. Do not edit the profile without their yes.
 
 ## 4. Set up the machine
 
 ```bash
-az setup --store-remote <store-url> --vault-remote <vault-url>
+ag setup --store-remote <store-url> --vault-remote <vault-url>
 ```
 
 On a web host that must not hold secrets, use `--no-vault` in place of `--vault-remote`, and skip step 5.
@@ -117,17 +118,17 @@ On a web host that must not hold secrets, use `--no-vault` in place of `--vault-
 If the user gave a name for comments:
 
 ```bash
-az setup --owner <name>
+ag setup --owner <name>
 ```
 
 ## 5. Create the keys of this machine
 
 ```bash
-az key init
-az sync
+ag key init
+ag sync
 ```
 
-`az key init` prints the fingerprint of the signing key of this machine. Show it to the user, with the machine name:
+`ag key init` prints the fingerprint of the signing key of this machine. Show it to the user, with the machine name:
 
 ```bash
 grep '^machine' ~/.a3t/config.toml
@@ -138,13 +139,13 @@ On the first machine, continue with step 6.
 On a machine that joins, the secrets do not open yet. Give the user these steps for a machine that already has the secrets:
 
 ```bash
-az key approve <machine> --fingerprint <fingerprint>
-az sync
-az secrets rotate
-az sync
+ag key approve <machine> --fingerprint <fingerprint>
+ag sync
+ag secrets rotate
+ag sync
 ```
 
-Fill in the machine name and the fingerprint of this machine. `az key approve` refuses a key whose fingerprint differs. After the user confirms that they ran the steps, run `az sync` here.
+Fill in the machine name and the fingerprint of this machine. `ag key approve` refuses a key whose fingerprint differs. After the user confirms that they ran the steps, run `ag sync` here.
 
 ## 6. Connect the agents
 
@@ -154,39 +155,39 @@ Find the agents on this machine:
 for a in claude codex agy grok; do command -v "$a" >/dev/null && echo "found $a"; done
 ```
 
-Before you continue, tell the user this: for each agent, `az rules install` moves an existing global rules file, such as `~/.claude/CLAUDE.md`, to a name that ends in `.before-a3t`, and links the store file in its place. Continue only with the user's yes.
+Before you continue, tell the user this: for each agent, `ag rules install` moves an existing global rules file, such as `~/.claude/CLAUDE.md`, to a name that ends in `.before-a3t`, and links the store file in its place. Continue only with the user's yes.
 
 Run these three commands for each agent that you found, with its name in place of `<agent>`:
 
 ```bash
-az hooks install <agent>
-az rules install <agent>
-az skills install <agent>
+ag hooks install <agent>
+ag rules install <agent>
+ag skills install <agent>
 ```
 
-A new store has no rules yet. Then `az rules install` says that the store holds no `user/AGENTS.md`. That is expected: continue. After the user writes `~/.a3t/user/AGENTS.md`, run the command again.
+A new store has no rules yet. Then `ag rules install` says that the store holds no `user/AGENTS.md`. That is expected: continue. After the user writes `~/.a3t/user/AGENTS.md`, run the command again.
 
 ## 7. Connect each repo
 
-Do this for each repo that the user named. If `az.toml` already exists and names the project, skip the first command.
+Do this for each repo that the user named. If `ag.toml` already exists and names the project, skip the first command.
 
 ```bash
 cd <repo>
-printf '[project]\nname = "<project>"\nstore = "a3t"\n' > az.toml
-az init
+printf '[project]\nname = "<project>"\nstore = "a3t"\n' > ag.toml
+ag init
 ```
 
-Tell the user to commit `az.toml`. Do not commit it yourself unless the user tells you to.
+Tell the user to commit `ag.toml`. Do not commit it yourself unless the user tells you to.
 
 ## 8. Examine the result
 
 ```bash
-az doctor
+ag doctor
 ```
 
 Read each line. These lines are expected and need no fix:
 
-- `<agent> memory: not linked, run az memory link <agent>`. `az memory link` moves the memory of that agent into the store, where every machine syncs it. Offer it to the user, and run it only with their yes.
+- `<agent> memory: not linked, run ag memory link <agent>`. `ag memory link` moves the memory of that agent into the store, where every machine syncs it. Offer it to the user, and run it only with their yes.
 - `<agent> rules: not linked`, while the store has no `user/AGENTS.md`.
 - `vault: missing at …`, on a web host that you set up with `--no-vault`.
 - A line for an agent that is not on this machine.
@@ -197,9 +198,9 @@ For any other problem, run the command that the line names, or tell the user.
 
 Give the user:
 
-- The output of `az --version`.
+- The output of `ag --version`.
 - The install method: release archive or source.
-- The output of `az doctor`.
-- The fingerprint from `az key init`, and whether the secrets open on this machine.
+- The output of `ag doctor`.
+- The fingerprint from `ag key init`, and whether the secrets open on this machine.
 - Each agent that you connected, and each repo, with its project name.
 - Each step that you skipped or that failed, with the reason.

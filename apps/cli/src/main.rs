@@ -6,22 +6,24 @@ mod secrets_cmd;
 mod serve;
 mod view;
 
-use a3t_core::{
-    Home, Project, config, doctor, init, rules, setup, sync, update, user_settings,
+use ag_core::{
+    Home, Project, config, doctor, init, migrate, rules, setup, sync, update, user_settings,
     user_settings::UserSettings, worktree_include,
 };
 use agents_cmd::{HookEvent, HooksAction, MemoryAction, RulesAction, SkillsAction};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use data_cmd::{DataAction, PagesAction, SheetsAction};
 use docs_cmd::{CommentAction, DocsAction, ReviewRequest};
 use secrets_cmd::{KeyAction, Outcome, SecretsAction};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(
-    name = "az",
+    name = "ag",
     version,
-    about = "a3t: docs, sheets, pages, memory, skills and secrets for your coding agents"
+    about = "ag: docs, sheets, pages, memory, skills and secrets for your coding agents"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -50,7 +52,7 @@ enum Command {
         web_url_here: Option<String>,
         #[arg(long, help = "Your name on the comments you write in the web view")]
         owner: Option<String>,
-        #[arg(long, help = "The address of your Xet hub, for `az data`")]
+        #[arg(long, help = "The address of your Xet hub, for `ag data`")]
         hub_endpoint: Option<String>,
         #[arg(long, help = "Your namespace on the hub")]
         hub_namespace: Option<String>,
@@ -121,7 +123,7 @@ enum Command {
     },
     /// Link this repo to its project folder as ./a3t
     Init,
-    /// Read or validate project settings from az.toml
+    /// Read or validate project settings from ag.toml
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -131,7 +133,7 @@ enum Command {
         #[arg(long)]
         user: bool,
     },
-    /// Commit a3t's own changes, pull with rebase and push, for the store and the vault
+    /// Commit ag's own changes, pull with rebase and push, for the store and the vault
     Sync {
         #[arg(
             long,
@@ -157,7 +159,7 @@ enum Command {
         #[command(subcommand)]
         action: SecretsAction,
     },
-    /// Install the latest release of az, or the release of a tag
+    /// Install the latest release of ag, or the release of a tag
     Update {
         #[arg(help = "A release tag such as v0.2.0, also an older one")]
         tag: Option<String>,
@@ -173,9 +175,19 @@ enum Command {
         )]
         gh: bool,
     },
+    /// Move this project and this machine from the former names to ag
+    Migrate {
+        #[arg(long, help = "Make the changes; without it, only print them")]
+        yes: bool,
+        #[arg(
+            long,
+            help = "Copy az.toml to ag.toml and keep az.toml, instead of renaming it"
+        )]
+        keep: bool,
+    },
     /// Agent hook: refuse a tool call that names an a3t key or a decrypted secret
     Guard,
-    /// Agent hooks for a repo whose az.toml says store = "a3t"
+    /// Agent hooks for a repo whose ag.toml says store = "a3t"
     Hook {
         #[command(subcommand)]
         event: HookEvent,
@@ -255,19 +267,80 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ConfigAction {
-    /// Validate the nearest az.toml or a specific file
+    /// Validate the nearest ag.toml or a specific file
     Check {
         #[arg(long)]
         file: Option<std::path::PathBuf>,
     },
-    /// Print the bundled az.toml JSON Schema
+    /// Print the bundled ag.toml JSON Schema
     Schema,
     /// Print a [workflow] value with its default applied
     Get { key: String },
 }
 
+// The command answers to the name it was called by. `ag` is the name; `az`
+// is the former one, which works the same and says once, on a terminal,
+// that it is on its way out.
+fn invoked_name() -> &'static str {
+    let called = std::env::args_os().next().map(PathBuf::from);
+    // `a3t` was a link to `az` in installs made with `just install`.
+    match called
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+    {
+        Some(update::LEGACY_NAME | "a3t") => update::LEGACY_NAME,
+        _ => update::NAME,
+    }
+}
+
+// The path that the command was called by, before any link is followed:
+// `ag migrate` puts the new name beside it.
+fn invoked_path() -> Option<PathBuf> {
+    let called = PathBuf::from(std::env::args_os().next()?);
+    if called.components().count() > 1 {
+        return Some(called);
+    }
+    first_on_path(called.file_name()?.to_str()?)
+}
+
+fn first_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+fn notices(name: &str, command: &Command) {
+    // Agents and scripts read stdout and the exit code; these go to a
+    // person at a terminal only, and never from an agent hook.
+    if matches!(
+        command,
+        Command::Guard | Command::Hook { .. } | Command::Migrate { .. }
+    ) || !std::io::stderr().is_terminal()
+    {
+        return;
+    }
+    if name == update::LEGACY_NAME {
+        eprintln!("{}", migrate::command_notice(name));
+    }
+    let project = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Project::find_optional(&cwd).ok().flatten());
+    if let Some(note) = project
+        .as_ref()
+        .and_then(|p| migrate::config_notice(p, name))
+    {
+        eprintln!("{note}");
+    }
+}
+
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let name = invoked_name();
+    let matches = Cli::command().name(name).bin_name(name).get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    notices(name, &cli.command);
+    match run(cli) {
         Ok(Outcome { lines, code }) => {
             for line in lines {
                 println!("{line}");
@@ -275,18 +348,21 @@ fn main() -> ExitCode {
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
         Err(e) => {
-            eprintln!("a3t: {e}");
+            eprintln!("{name}: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(cli: Cli) -> a3t_core::Result<Outcome> {
+fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Guard = cli.command {
         return secrets_cmd::guard();
     }
     if let Command::Hook { event } = &cli.command {
         return Ok(agents_cmd::run_hook(event));
+    }
+    if let Command::Migrate { yes, keep } = cli.command {
+        return migrate_cmd(yes, keep);
     }
     if let Command::Update { tag, check, gh } = &cli.command {
         return Ok(update::update(tag.as_deref(), *check, *gh)?.into());
@@ -412,8 +488,8 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
                 sync::plan(&home, current()?.as_deref())?
             } else if here {
                 let Some(project) = current()? else {
-                    return Err(a3t_core::Error::new(format!(
-                        "--here needs a folder with an az.toml, and {} has none",
+                    return Err(ag_core::Error::new(format!(
+                        "--here needs a folder with an ag.toml, and {} has none",
                         cwd.display()
                     )));
                 };
@@ -425,7 +501,11 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
         Command::Doctor => doctor::doctor(&home, &cwd),
         Command::Key { action } => return secrets_cmd::key(&home, action),
         Command::Secrets { action } => return secrets_cmd::secrets(&home, &cwd, action),
-        Command::Guard | Command::Hook { .. } | Command::Update { .. } | Command::Config { .. } => {
+        Command::Guard
+        | Command::Hook { .. }
+        | Command::Update { .. }
+        | Command::Config { .. }
+        | Command::Migrate { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,
@@ -463,4 +543,50 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
         } => docs_cmd::comments(&home, &cwd, &doc, user, project, action)?,
     };
     Ok(lines.into())
+}
+
+fn migrate_cmd(yes: bool, keep: bool) -> ag_core::Result<Outcome> {
+    let cwd = std::env::current_dir()?;
+    let exe = invoked_path();
+    let plan = migrate::plan(&cwd, exe.as_deref(), keep)?;
+    let mut lines = Vec::new();
+    if plan.steps.is_empty() {
+        lines.push("nothing to move: this project and this command already use ag".to_string());
+    } else if yes {
+        lines.extend(
+            migrate::apply(&plan)?
+                .into_iter()
+                .map(|done| format!("done: {done}")),
+        );
+    } else {
+        lines.push("ag migrate would:".to_string());
+        lines.extend(
+            plan.steps
+                .iter()
+                .map(|step| format!("  {}", step.describe())),
+        );
+        lines
+            .push("nothing changed yet: run it again with --yes to make these changes".to_string());
+    }
+    lines.extend(plan.notes.iter().map(|note| format!("note: {note}")));
+    if let Some(note) = path_note(exe.as_deref()) {
+        lines.push(format!("note: {note}"));
+    }
+    Ok(lines.into())
+}
+
+// `ag` is also The Silver Searcher's command. If another `ag` comes first on
+// PATH, the new name runs that one.
+fn path_note(exe: Option<&Path>) -> Option<String> {
+    let ours = std::fs::canonicalize(exe?).ok()?;
+    let first = first_on_path(update::NAME)?;
+    if std::fs::canonicalize(&first).ok()? == ours {
+        return None;
+    }
+    Some(format!(
+        "{} comes first on PATH and is another program: put {} before it, or keep calling {}",
+        first.display(),
+        ours.parent()?.display(),
+        update::LEGACY_NAME
+    ))
 }

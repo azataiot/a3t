@@ -41,7 +41,7 @@ impl Sandbox {
     }
 
     pub fn az(&self, machine: &str, cwd: &Path, args: &[&str]) -> Output {
-        self.run_as(env!("CARGO_BIN_EXE_az"), machine, cwd, args)
+        self.run_as(env!("CARGO_BIN_EXE_ag"), machine, cwd, args)
     }
 
     pub fn run_as(&self, bin: &str, machine: &str, cwd: &Path, args: &[&str]) -> Output {
@@ -232,7 +232,7 @@ pub fn served(s: &Sandbox, machine: &str, path: &str) -> (u16, String) {
     use std::io::BufRead;
     let mut child = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             machine,
             &s.root,
             &["serve", "--listen", "127.0.0.1:0"],
@@ -271,7 +271,7 @@ impl Sandbox {
     pub fn az_input(&self, machine: &str, cwd: &Path, args: &[&str], input: &str) -> Output {
         use std::io::Write;
         let mut child = self
-            .command(env!("CARGO_BIN_EXE_az"), machine, cwd, args)
+            .command(env!("CARGO_BIN_EXE_ag"), machine, cwd, args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

@@ -11,18 +11,25 @@ pub enum Store {
     Other(Option<String>),
 }
 
+// The project file. `az.toml` is its former name: a folder with no
+// `ag.toml` still reads it, and `ag doctor` asks to rename it.
+pub const CONFIG_FILE: &str = "ag.toml";
+pub const LEGACY_CONFIG_FILE: &str = "az.toml";
+
 #[derive(Debug)]
 pub struct Project {
     pub name: String,
     pub root: PathBuf,
     pub table: Table,
+    // The file that was read: `ag.toml`, or `az.toml` in a folder without one.
+    pub file: PathBuf,
 }
 
 impl Project {
     pub fn find(start: &Path) -> Result<Project> {
         Project::find_optional(start)?.ok_or_else(|| {
             Error::new(format!(
-                "no az.toml in {} or any parent folder",
+                "no {CONFIG_FILE} (or {LEGACY_CONFIG_FILE}) in {} or any parent folder",
                 start.display()
             ))
         })
@@ -34,11 +41,41 @@ impl Project {
             .transpose()
     }
 
+    // The nearest folder with a project file wins. In one folder `ag.toml`
+    // comes before `az.toml`.
     pub(crate) fn find_file(start: &Path) -> Option<PathBuf> {
-        start
-            .ancestors()
-            .map(|dir| dir.join("az.toml"))
-            .find(|candidate| candidate.is_file())
+        start.ancestors().find_map(|dir| {
+            [CONFIG_FILE, LEGACY_CONFIG_FILE]
+                .into_iter()
+                .map(|name| dir.join(name))
+                .find(|candidate| candidate.is_file())
+        })
+    }
+
+    // Whether the project still reads its file under the former name.
+    pub fn is_legacy(&self) -> bool {
+        self.file
+            .file_name()
+            .is_some_and(|n| n == LEGACY_CONFIG_FILE)
+    }
+
+    // A note for a project that still uses `az.toml`, or that keeps both
+    // files, where `az.toml` is ignored.
+    pub fn file_notice(&self) -> Option<String> {
+        if self.is_legacy() {
+            Some(format!(
+                "{} is the former name of the project file: run `ag migrate` to rename it to {CONFIG_FILE}",
+                self.file.display()
+            ))
+        } else if self.root.join(LEGACY_CONFIG_FILE).is_file() {
+            Some(format!(
+                "{} is ignored because {} is beside it: delete it once nothing in it is missing from {CONFIG_FILE}",
+                self.root.join(LEGACY_CONFIG_FILE).display(),
+                self.file.display()
+            ))
+        } else {
+            None
+        }
     }
 
     pub fn store(&self) -> Result<Store> {
@@ -49,7 +86,7 @@ impl Project {
                 Some(other) => Ok(Store::Other(Some(other.to_string()))),
                 None => Err(Error::new(format!(
                     "{}: [project] store must be text, such as \"a3t\"",
-                    self.root.join("az.toml").display()
+                    self.file.display()
                 ))),
             },
         }
@@ -78,7 +115,12 @@ impl Project {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        Ok(Project { name, root, table })
+        Ok(Project {
+            name,
+            root,
+            table,
+            file: toml_path.to_path_buf(),
+        })
     }
 
     pub fn workflow(&self, key: &str) -> Option<&toml::Value> {

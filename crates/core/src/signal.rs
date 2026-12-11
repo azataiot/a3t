@@ -3,7 +3,7 @@ use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(2);
 
-/// The access token of a web view that requires one. `az serve` reads it
+/// The access token of a web view that requires one. `ag serve` reads it
 /// when `--token` is not given, and the sync signal sends it as a bearer
 /// header, so a machine that sets it can tell a host that requires it.
 pub const TOKEN_ENV: &str = "A3T_SERVE_TOKEN";

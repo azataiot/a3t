@@ -5,7 +5,7 @@
 The vault gives these protections:
 
 - **Encryption**: each secret is an age file, encrypted to the key of each machine and to the recovery key. The git host of the vault sees only ciphertext, secret names and machine names.
-- **Signed history**: each machine signs its vault commits. A sync refuses a commit with no trusted signature, and it refuses a rewritten history. A new machine needs `az key approve` on the other machines.
+- **Signed history**: each machine signs its vault commits. A sync refuses a commit with no trusted signature, and it refuses a rewritten history. A new machine needs `ag key approve` on the other machines.
 - **No value on the screen**: `set` reads the value from stdin. `list`, `history`, `import` and `run --explain` print names, never values.
 - **The guard hook**: it refuses an agent tool call that names the key folder or a folder of decrypted file secrets.
 - **Screens in sync**: sync holds back a doc file with credential-shaped text, and stops on such text in agent memory.
@@ -14,7 +14,7 @@ The vault gives these protections:
 
 The vault has these limits:
 
-- A command that you start with `az secrets run` gets the values. It can print them or send them.
+- A command that you start with `ag secrets run` gets the values. It can print them or send them.
 - On macOS the key of a machine is in the login keychain, and macOS asks before another program reads it. On Linux it is a file in `~/.config/a3t`, and a person or a program with your user account can read it.
 - The signing key of a machine is a file in `~/.config/a3t` on every system, because git and `ssh-keygen` read it from a file. A program with your user account can read it and sign vault commits as this machine, but it cannot open a secret with it.
 - The guard hook is a filter on agent tool calls, not a sandbox.

@@ -54,7 +54,7 @@ fn in_repo(home: &Home, project: &str, path: &Path, folder: bool) -> Option<Stri
     Some(line(
         "in repo",
         format!(
-            "./a3t/{}{slash} in a checkout of {project}, after `az init`",
+            "./a3t/{}{slash} in a checkout of {project}, after `ag init`",
             parts.join("/")
         ),
     ))
@@ -184,13 +184,13 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
         None => "--user".to_string(),
     };
     let mut next = vec![
-        format!("az comments {name} {flag}"),
-        format!("az comments {name} {flag} reply --status done <id> \"<text>\""),
+        format!("ag comments {name} {flag}"),
+        format!("ag comments {name} {flag} reply --status done <id> \"<text>\""),
     ];
     if open_round.is_some() {
-        next.push(format!("az review {name} {flag} --done"));
+        next.push(format!("ag review {name} {flag} --done"));
     }
-    next.push(format!("az review {name} {flag}"));
+    next.push(format!("ag review {name} {flag}"));
     for (i, command) in next.into_iter().enumerate() {
         brief
             .lines

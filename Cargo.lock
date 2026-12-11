@@ -3,10 +3,26 @@
 version = 4
 
 [[package]]
-name = "a3t-cli"
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
+name = "aead"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common",
+ "inout",
+]
+
+[[package]]
+name = "ag-cli"
 version = "0.7.1"
 dependencies = [
- "a3t-core",
+ "ag-core",
  "age",
  "askama",
  "axum",
@@ -28,7 +44,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "a3t-core"
+name = "ag-core"
 version = "0.7.1"
 dependencies = [
  "age",
@@ -51,22 +67,6 @@ dependencies = [
  "toml 0.8.23",
  "ureq",
  "zeroize",
-]
-
-[[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
-name = "aead"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
-dependencies = [
- "crypto-common",
- "inout",
 ]
 
 [[package]]

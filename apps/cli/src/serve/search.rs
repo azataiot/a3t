@@ -1,6 +1,6 @@
 use super::{Shared, home_crumb, render, shown};
 use crate::view::{self, Crumb, Layout};
-use a3t_core::search;
+use ag_core::search;
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -18,7 +18,7 @@ pub(super) struct SearchQuery {
 
 // The index is SQLite and may wait on another writer, so it runs off the
 // async workers.
-async fn find(app: &Arc<super::App>, text: &str) -> a3t_core::Result<Vec<search::Hit>> {
+async fn find(app: &Arc<super::App>, text: &str) -> ag_core::Result<Vec<search::Hit>> {
     let app = app.clone();
     let text = text.to_string();
     tokio::task::spawn_blocking(move || {
@@ -30,7 +30,7 @@ async fn find(app: &Arc<super::App>, text: &str) -> a3t_core::Result<Vec<search:
         )
     })
     .await
-    .map_err(|e| a3t_core::Error::new(e.to_string()))?
+    .map_err(|e| ag_core::Error::new(e.to_string()))?
 }
 
 struct SearchRow {

@@ -2,7 +2,7 @@
 
 ## Configuration
 
-### `az.toml`, in each repo
+### `ag.toml`, in each repo
 
 ```toml
 [project]
@@ -17,7 +17,7 @@ test = "just test"
 lint = "just lint"
 ```
 
-`az` finds `az.toml` in the current folder or in a parent folder. a3t reads the `[workflow]` table and prints one value with `az config get <key>`. Skills and scripts use these values. a3t itself does not act on them.
+`ag` finds `ag.toml` in the current folder or in a parent folder. A folder with no `ag.toml` is read from `az.toml`, the former name of the file; `ag migrate` renames it. ag reads the `[workflow]` table and prints one value with `ag config get <key>`. Skills and scripts use these values. ag itself does not act on them.
 
 | Key | Default |
 |---|---|
@@ -29,11 +29,11 @@ lint = "just lint"
 | `test`, `lint`, `check` | empty |
 | `excalidraw` | the project name |
 
-Run `az config check` to validate the nearest project file offline. Use `az config check --file PATH` to check a specific file. Export the schema with `az config schema`. [Configuration format](specs/az-toml/README.md)
+Run `ag config check` to validate the nearest project file offline. Use `ag config check --file PATH` to check a specific file. Export the schema with `ag config schema`. [Configuration format](specs/az-toml/README.md)
 
 ### Worktree creation with w3
 
-`workflow.base` sets the pull request target. To choose the starting commit for `w3 add`, set the w3 option in the same `az.toml`.
+`workflow.base` sets the pull request target. To choose the starting commit for `w3 add`, set the w3 option in the same `ag.toml`.
 
 ```toml
 [w3.add]
@@ -47,9 +47,9 @@ With no base override, w3 uses the current checkout’s `HEAD`.
 
 | File | What it holds | Written by |
 |---|---|---|
-| `~/.a3t/config.toml` | the machine name, the two remotes, the own web address of this machine | `az setup` |
-| `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name | `az setup --owner`, `--hub-*` |
-| `~/.a3t/user/settings.toml` | the web address for every machine. It syncs with the store | `az setup --web-url` |
+| `~/.a3t/config.toml` | the machine name, the two remotes, the own web address of this machine | `ag setup` |
+| `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name | `ag setup --owner`, `--hub-*` |
+| `~/.a3t/user/settings.toml` | the web address for every machine. It syncs with the store | `ag setup --web-url` |
 
 ### Environment variables
 
@@ -57,20 +57,20 @@ With no base override, w3 uses the current checkout’s `HEAD`.
 |---|---|
 | `A3T_HOME` | the folder of the store clone, in place of `~/.a3t` |
 | `A3T_CONFIG_DIR` | the folder of the keys and of your settings, in place of `~/.config/a3t`. On macOS each folder has its own key in the keychain |
-| `A3T_MACHINE` | the machine name that `az setup` records, in place of the short host name |
+| `A3T_MACHINE` | the machine name that `ag setup` records, in place of the short host name |
 | `A3T_AGENT` | the agent name on replies and hand-off records |
-| `A3T_RELEASE_REPO` | the `owner/name` repository for `az update` (build time in release builds, also run time in debug builds) |
-| `A3T_RELEASE_API` | the release API for `az update`, in place of `https://api.github.com` (debug builds only, for tests) |
+| `A3T_RELEASE_REPO` | the `owner/name` repository for `ag update` (build time in release builds, also run time in debug builds) |
+| `A3T_RELEASE_API` | the release API for `ag update`, in place of `https://api.github.com` (debug builds only, for tests) |
 
 ## Where things live
 
 | What | Where | Why there |
 |---|---|---|
-| The `az` binary | `~/.local/bin/az`, and `~/.local/bin/a3t` after `just install` | on your `PATH`, so the hooks find it |
-| Docs, sheets, pages, memory, skills, rules | `~/.a3t`, synced with the store remote | one copy for all repos, the same on each machine after `az sync` |
+| The `ag` binary | `~/.local/bin/ag`, with the link `~/.local/bin/az` (and `~/.local/bin/a3t` after `just install`) | on your `PATH`, so the hooks find `az` |
+| Docs, sheets, pages, memory, skills, rules | `~/.a3t`, synced with the store remote | one copy for all repos, the same on each machine after `ag sync` |
 | Files for one machine only | `./a3t/local` in each repo, never synced. A lost disk loses them | scratch data stays out of git and off the other machines |
 | Secrets | `~/.a3t/vault`, a separate repository, never on the web host | the web host and the store remote hold no secret value |
 | This machine’s key | the login keychain on macOS, `~/.config/a3t/identity` on Linux | it never enters a repository |
 | This machine’s signing key | `~/.config/a3t/signing` | git and `ssh-keygen` read it from a file |
 | Your settings | `config.toml`, in the same folder as the signing key | they are per machine |
-| Project settings | `az.toml` in each repo | the repo names its own project |
+| Project settings | `ag.toml` in each repo | the repo names its own project |

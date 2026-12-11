@@ -1,7 +1,7 @@
 use crate::secrets_cmd;
-use a3t_core::docs::Listed;
-use a3t_core::user_settings::UserSettings;
-use a3t_core::{Home, Project, Result, datasets, pages, sheets};
+use ag_core::docs::Listed;
+use ag_core::user_settings::UserSettings;
+use ag_core::{Home, Project, Result, datasets, pages, sheets};
 use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
 
@@ -83,7 +83,7 @@ pub fn sheets(home: &Home, cwd: &Path, action: SheetsAction) -> Result<Vec<Strin
     match action {
         SheetsAction::Set { name, tab, file } => {
             let csv = std::fs::read_to_string(&file)
-                .map_err(|e| a3t_core::Error::new(format!("{}: {e}", file.display())))?;
+                .map_err(|e| ag_core::Error::new(format!("{}: {e}", file.display())))?;
             sheets::set(home, &project.name, &name, &tab, &csv)?;
             Ok(vec![format!("{name}: tab {tab} written")])
         }
@@ -142,14 +142,14 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
     let token_name = access.token_name.clone();
     let globals = secrets_cmd::globals(&project);
     if !globals.contains(&token_name) {
-        return Err(a3t_core::Error::new(format!(
+        return Err(ag_core::Error::new(format!(
             "this project does not use the hub token. Add it to az.toml:\n[secrets]\nglobal = [\"{token_name}\"]"
         )));
     }
-    let token = a3t_core::secrets::run::value(home, &project.name, &globals, &token_name)?
+    let token = ag_core::secrets::run::value(home, &project.name, &globals, &token_name)?
         .ok_or_else(|| {
-            a3t_core::Error::new(format!(
-                "no {token_name} in the vault: set it with `az secrets set --global {token_name}`"
+            ag_core::Error::new(format!(
+                "no {token_name} in the vault: set it with `ag secrets set --global {token_name}`"
             ))
         })?;
     let hub = datasets::hub(access, token);

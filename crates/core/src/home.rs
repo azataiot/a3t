@@ -186,7 +186,7 @@ impl Home {
         let path = self.config_file();
         let text = std::fs::read_to_string(&path).map_err(|_| {
             Error::new(format!(
-                "{} is not set up: run `az setup` first",
+                "{} is not set up: run `ag setup` first",
                 self.root.display()
             ))
         })?;

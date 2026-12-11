@@ -1,12 +1,15 @@
 default:
     @just --list
 
-# Build az and link it as both `az` and `a3t` in ~/.local/bin
+# Build ag and link it as `ag`, and as the former names `az` and `a3t`, in ~/.local/bin
 install:
+    # The package was a3t-cli before the rename: its old az would stay in ~/.cargo/bin.
+    -cargo uninstall --quiet a3t-cli 2>/dev/null
     cargo install --quiet --locked --path apps/cli
     mkdir -p ~/.local/bin
-    ln -sf ~/.cargo/bin/az ~/.local/bin/az
-    ln -sf ~/.cargo/bin/az ~/.local/bin/a3t
+    ln -sf ~/.cargo/bin/ag ~/.local/bin/ag
+    ln -sf ~/.cargo/bin/ag ~/.local/bin/az
+    ln -sf ~/.cargo/bin/ag ~/.local/bin/a3t
 
 test:
     cargo test --workspace
@@ -22,8 +25,10 @@ private-words:
     [ -f "$list" ] || { echo "private-words: no list at ./$list, nothing checked"; exit 0; }
     notice=apps/cli/assets/pierre-diffs-1.7.2.LICENSE
     upstream=7475a8421ec2dca78ce61d1eb37b9482acb74bb1b3b5bb32e1a24abc5ac28166
-    # The public repo slug names the owner, so it is the one allowed match.
-    allow=azataiot/a3t
+    # The public repo slug names the owner, so it is the one allowed match,
+    # under its name and under its name from before the rename.
+    allow=azataiot/ag
+    allow_former=azataiot/a3t
     command -v perl >/dev/null || { echo "private-words: perl is missing" >&2; exit 2; }
     scan() {
         digest=$1
@@ -36,7 +41,7 @@ private-words:
         status=$?
         [ "$status" -eq 1 ] && return 0
         [ "$status" -eq 0 ] || return "$status"
-        stripped=$(printf '%s\n' "$hits" | perl -pe "s#(?<![\\w.-])\\Q$allow\\E(?![\\w-])(?!\\.(?!git(?![\\w.-]))[\\w-])##gi") || return 2
+        stripped=$(printf '%s\n' "$hits" | perl -pe "s#(?<![\\w.-])\\Q$allow\\E(?![\\w-])(?!\\.(?!git(?![\\w.-]))[\\w-])##gi; s#(?<![\\w.-])\\Q$allow_former\\E(?![\\w-])(?!\\.(?!git(?![\\w.-]))[\\w-])##gi") || return 2
         left=$(printf '%s\n' "$stripped" | grep -i -E -f "$list")
         status=$?
         [ "$status" -eq 1 ] && return 0
@@ -60,12 +65,12 @@ check: lint test private-words
 update:
     git pull --ff-only
     just install
-    az hooks install --all
-    -az hooks install --all --permissions
-    az sync
-    -az rules install --all
-    az init
-    az doctor
+    ag hooks install --all
+    -ag hooks install --all --permissions
+    ag sync
+    -ag rules install --all
+    ag init
+    ag doctor
 
 # Rebuild the two React Grab selection primitives embedded in the web viewer
 react-grab-asset:

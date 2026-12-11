@@ -600,7 +600,7 @@ fn copy_one_inner(home: &Home, agent: Agent, allow_source_switch: bool) -> Resul
         if let Some(recorded) = registered_copy_source(home, agent) {
             if recorded != source {
                 return Ok(Copy::Skipped(format!(
-                    "{} differs from the registered source {}. Run `az memory link {}` to switch sources. The store copy is kept",
+                    "{} differs from the registered source {}. Run `ag memory link {}` to switch sources. The store copy is kept",
                     source.display(),
                     recorded.display(),
                     agent.name()
@@ -610,7 +610,7 @@ fn copy_one_inner(home: &Home, agent: Agent, allow_source_switch: bool) -> Resul
             let default_source = user_home()?.join(".codex/memories");
             if source != default_source && target.exists() {
                 return Ok(Copy::Skipped(format!(
-                    "{} differs from the earlier default source {}. Run `az memory link codex` to switch sources. The store copy is kept",
+                    "{} differs from the earlier default source {}. Run `ag memory link codex` to switch sources. The store copy is kept",
                     source.display(),
                     default_source.display()
                 )));
@@ -716,7 +716,7 @@ pub fn link_copy(home: &Home, agent: Agent) -> Result<String> {
         Copy::Done(line) => {
             register_copy(home, agent, &source)?;
             Ok(format!(
-                "{} memory: {line}. Every `az sync` copies it again",
+                "{} memory: {line}. Every `ag sync` copies it again",
                 agent.name()
             ))
         }

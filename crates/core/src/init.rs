@@ -8,7 +8,7 @@ pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
     home.settings()?;
     if !home.root.join(".git").exists() {
         return Err(Error::new(format!(
-            "{} has no store clone: run `az setup` again",
+            "{} has no store clone: run `ag setup` again",
             home.root.display()
         )));
     }

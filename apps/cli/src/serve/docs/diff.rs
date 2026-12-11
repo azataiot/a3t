@@ -1,7 +1,7 @@
 use super::DocPath;
 use crate::serve::{App, Shared, blocking};
-use a3t_core::docs::Scope;
-use a3t_core::{comments, diff, docs};
+use ag_core::docs::Scope;
+use ag_core::{comments, diff, docs};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

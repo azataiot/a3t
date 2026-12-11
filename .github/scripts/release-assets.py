@@ -8,11 +8,15 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-ARCHIVES = (
-    "az-aarch64-apple-darwin.tar.gz",
-    "az-aarch64-unknown-linux-gnu.tar.gz",
-    "az-x86_64-unknown-linux-gnu.tar.gz",
+TARGETS = (
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
 )
+# Each archive holds the `ag` and `az` binaries. The az- copies are for
+# `az update` in releases from before the rename, which asks for them by
+# name, as it asks for the az_<version>_checksums.txt file.
+ARCHIVES = tuple(f"{name}-{target}.tar.gz" for name in ("ag", "az") for target in TARGETS)
 
 
 def gh(*args):

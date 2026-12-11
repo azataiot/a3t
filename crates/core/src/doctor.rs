@@ -24,13 +24,16 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
                     t.display()
                 ),
                 None => format!(
-                    "project {}: no ./{LINK_NAME} link, run `az init`",
+                    "project {}: no ./{LINK_NAME} link, run `ag init`",
                     project.name
                 ),
             }
         }
         Err(e) => format!("project: {e}"),
     });
+    if let Some(note) = Project::find(cwd).ok().and_then(|p| p.file_notice()) {
+        lines.push(format!("project file: {note}"));
+    }
     if let Some(problem) = crate::docs::user_scope_problem(home) {
         lines.push(format!("user docs: {problem}"));
     }
@@ -103,7 +106,7 @@ fn local_line(home: &Home, cwd: &Path) -> Option<String> {
 fn store_line(cwd: &Path) -> Option<String> {
     match Project::find(cwd).ok()?.store() {
         Ok(crate::Store::Other(Some(value))) => {
-            Some(format!("store: {value:?}, a3t does not act in this repo"))
+            Some(format!("store: {value:?}, ag does not act in this repo"))
         }
         Ok(_) => None,
         Err(e) => Some(format!("store: {e}")),
@@ -179,7 +182,7 @@ fn rules_line(home: &Home, cwd: &Path) -> Option<String> {
     Some(if linked {
         format!("rules: ./{FILE} links to the store")
     } else {
-        format!("rules: the store holds {FILE}, but ./{FILE} is no link to it. Run `az init`")
+        format!("rules: the store holds {FILE}, but ./{FILE} is no link to it. Run `ag init`")
     })
 }
 
@@ -200,7 +203,7 @@ fn global_rules_lines(home: &Home) -> Vec<String> {
             if global_linked(home, agent, &user_home) {
                 format!("{name} rules: linked to the store")
             } else {
-                format!("{name} rules: not linked, run `az rules install {name}`")
+                format!("{name} rules: not linked, run `ag rules install {name}`")
             }
         })
         .collect();
@@ -239,7 +242,7 @@ fn hook_lines() -> Vec<String> {
                 )
             } else if found.is_empty() {
                 format!(
-                    "{name} hooks: none, run `az hooks install {name}`",
+                    "{name} hooks: none, run `ag hooks install {name}`",
                     name = agent.name()
                 )
             } else {
@@ -318,7 +321,7 @@ fn secret_name_lines(home: &Home, cwd: &Path) -> Vec<String> {
             parts.push(format!("extra {}", extra.join(", ")));
         }
         lines.push(format!(
-            "secret names: the key list differs from the vault ({}). `az sync` writes it again",
+            "secret names: the key list differs from the vault ({}). `ag sync` writes it again",
             parts.join(" | ")
         ));
     }
@@ -328,7 +331,7 @@ fn secret_name_lines(home: &Home, cwd: &Path) -> Vec<String> {
             n => (format!("{n} lines"), "are not secret names"),
         };
         lines.push(format!(
-            "secret names: {count} in the key list {verb}, so sync stops. Delete the file, then `az sync` writes it again"
+            "secret names: {count} in the key list {verb}, so sync stops. Delete the file, then `ag sync` writes it again"
         ));
     }
     lines
@@ -339,7 +342,7 @@ fn dataset_lines(home: &Home, cwd: &Path) -> Vec<String> {
     let (Ok(project), Ok(settings)) = (Project::find(cwd), home.settings()) else {
         return Vec::new();
     };
-    // Before az init there is no project folder, and doctor already says so.
+    // Before ag init there is no project folder, and doctor already says so.
     if std::fs::symlink_metadata(home.project(&project.name))
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
@@ -390,7 +393,7 @@ fn memory_lines(home: &Home, cwd: &Path) -> Vec<String> {
                 LinkState::Linked => "linked".to_string(),
                 LinkState::LinkedElsewhere(t) => format!("links to {}", t.display()),
                 LinkState::RealFolder => {
-                    format!("not linked, run `az memory link {}`", agent.name())
+                    format!("not linked, run `ag memory link {}`", agent.name())
                 }
                 LinkState::Missing => continue,
             }

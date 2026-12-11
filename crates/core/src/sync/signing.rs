@@ -35,7 +35,7 @@ pub(super) fn vault_signing(vault: &Path) -> Result<Option<Signing>> {
     }
     if !key.exists() {
         return Err(Error::new(
-            "vault: this machine has no signing key yet. Run `az key init`, then sync again",
+            "vault: this machine has no signing key yet. Run `ag key init`, then sync again",
         ));
     }
     Ok(Some(Signing {
@@ -102,7 +102,7 @@ fn report_untrusted(untrusted: Option<Untrusted>, label: &str) -> Result<()> {
             &commit[..commit.len().min(10)]
         ))),
         Some(Untrusted { commit, .. }) => Err(Error::new(format!(
-            "{label}: commit {} on the remote has no trusted signature, so nothing was pulled. If a new machine joined, run `az key approve <machine>` and sync again",
+            "{label}: commit {} on the remote has no trusted signature, so nothing was pulled. If a new machine joined, run `ag key approve <machine>` and sync again",
             &commit[..commit.len().min(10)]
         ))),
     }
@@ -174,7 +174,7 @@ fn first_untrusted(
 // From the first commit whose parent is under signing on, every commit to
 // push must pass the rule of verify_incoming. This machine's own signer
 // counts too: the other machines approve a new one by hand, and
-// `az key approve` reads its signer from the remote. A commit that fails, as
+// `ag key approve` reads its signer from the remote. A commit that fails, as
 // one made before this machine had a key, is signed again. With no key it
 // stays here and nothing is pushed.
 pub(super) fn sign_outgoing(
@@ -210,7 +210,7 @@ pub(super) fn sign_outgoing(
     };
     let Some(signing) = signing? else {
         return Err(Error::new(format!(
-            "{label}: this machine has no signing key, so its commits stay here and nothing was pushed. Run `az key init`, then sync again"
+            "{label}: this machine has no signing key, so its commits stay here and nothing was pushed. Run `ag key init`, then sync again"
         )));
     };
     let parent = git::run(

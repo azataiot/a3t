@@ -24,7 +24,7 @@ fn store_rel(home: &Home, path: &Path) -> String {
 }
 
 // A `<name>.md` file directly in a docs folder is left from before every doc
-// was a folder. It is no doc: no list shows it, and `az docs fold` moves it.
+// was a folder. It is no doc: no list shows it, and `ag docs fold` moves it.
 pub fn flat_docs(home: &Home, scope: Scope) -> Result<Vec<String>> {
     let dir = docs_dir(home, scope)?;
     if !real_dir(&dir)? {
@@ -52,7 +52,7 @@ pub fn flat_docs(home: &Home, scope: Scope) -> Result<Vec<String>> {
     Ok(out)
 }
 
-// The flat docs of the whole store, for `az doctor`.
+// The flat docs of the whole store, for `ag doctor`.
 pub fn all_flat_docs(home: &Home) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for project in scopes(home)? {
@@ -63,7 +63,7 @@ pub fn all_flat_docs(home: &Home) -> Result<Vec<String>> {
 
 pub fn flat_doc_line(path: &str) -> String {
     if path.ends_with(".md") {
-        return format!("flat doc: {path} is no doc. Run `az docs fold` to make it a folder");
+        return format!("flat doc: {path} is no doc. Run `ag docs fold` to make it a folder");
     }
     let (doc, kind) = path
         .rsplit_once('.')
@@ -90,7 +90,7 @@ pub fn fold(home: &Home) -> Result<Vec<String>> {
     let in_git = home.root.join(".git").exists();
     if in_git && !crate::git::succeeds(&home.root, &["diff", "--cached", "--quiet"]) {
         return Err(Error::new(
-            "the store has staged changes. Run `az sync` first, then fold",
+            "the store has staged changes. Run `ag sync` first, then fold",
         ));
     }
     let mut plan = Vec::new();

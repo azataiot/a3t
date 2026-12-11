@@ -4,51 +4,51 @@
 
 A doc is a folder in `./a3t/docs/`, which is `~/.a3t/projects/<name>/docs/` in the store. Its text is `index.md`.
 
-The benefit: a doc that an agent writes on one machine is on every other machine after `az sync`, and each checkout of the project sees it. The web view shows it at a stable address. Your project repo does not track it.
+The benefit: a doc that an agent writes on one machine is on every other machine after `ag sync`, and each checkout of the project sees it. The web view shows it at a stable address. Your project repo does not track it.
 
-Each other file in the folder belongs to the doc: an image, an HTML view, a script or small data. The names `index.md`, `comments/` and `provenance/` belong to a3t. A `<name>.md` file directly in `docs/` is no doc. `az doctor` and the session-start hook name each one, and `az docs fold` makes each one a folder, with its comments and hand-off records.
+Each other file in the folder belongs to the doc: an image, an HTML view, a script or small data. The names `index.md`, `comments/` and `provenance/` belong to a3t. A `<name>.md` file directly in `docs/` is no doc. `ag doctor` and the session-start hook name each one, and `ag docs fold` makes each one a folder, with its comments and hand-off records.
 
 The doc page lists the other files of the folder. An HTML file opens in a sandbox: its scripts run, but cannot act as the owner. An image shows as in the text. Every other file is a download. The `data: [<dataset>]` field names the datasets of the doc, and the page links each one to the project page.
 
-Sync holds back a file in a doc folder over 2.5 MB, and a text file with credential-shaped text. It names each file and line, and syncs the rest. Push a large file with `az data push <name> <file>`. A file in a doc folder stays in place as the kept copy, and sync leaves it out of git. The store never tracks `.venv/`, `__pycache__/` or `node_modules/` in a doc folder.
+Sync holds back a file in a doc folder over 2.5 MB, and a text file with credential-shaped text. It names each file and line, and syncs the rest. Push a large file with `ag data push <name> <file>`. A file in a doc folder stays in place as the kept copy, and sync leaves it out of git. The store never tracks `.venv/`, `__pycache__/` or `node_modules/` in a doc folder.
 
 ```bash
-az url plan                                   # the web address of docs/plan/index.md
-az search "rate limit"                        # every active doc, in all projects
-az search "rate limit" --type plan --all      # plans, finished ones too
-az search "rate limit" --disposition archive  # archived docs only
-az comments plan                              # read the comments on the doc
-az comments plan reply --status done <id> "fixed in step 2"
-az review plan                                # wait for the owner's next round of comments
-az review plan --done                         # mark the round answered, then sync
-az brief /p/myapp/docs/plan                   # the file, the round, the hand-off and the next commands
-az comments plan --project myapp              # from any folder, not only from a checkout of myapp
-az docs check plan                            # validate the typed questions in the doc
+ag url plan                                   # the web address of docs/plan/index.md
+ag search "rate limit"                        # every active doc, in all projects
+ag search "rate limit" --type plan --all      # plans, finished ones too
+ag search "rate limit" --disposition archive  # archived docs only
+ag comments plan                              # read the comments on the doc
+ag comments plan reply --status done <id> "fixed in step 2"
+ag review plan                                # wait for the owner's next round of comments
+ag review plan --done                         # mark the round answered, then sync
+ag brief /p/myapp/docs/plan                   # the file, the round, the hand-off and the next commands
+ag comments plan --project myapp              # from any folder, not only from a checkout of myapp
+ag docs check plan                            # validate the typed questions in the doc
 ```
 
-`az url` needs the address of the web view. Set it one time with `az setup --web-url`.
+`ag url` needs the address of the web view. Set it one time with `ag setup --web-url`.
 
 ### Finished docs
 
-A doc is finished when its `status` is `done`, `final`, `declined` or `superseded`, or its `disposition` is `archive` or `superseded`. `az search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status and disposition. The search page of the web view shows every doc.
+A doc is finished when its `status` is `done`, `final`, `declined` or `superseded`, or its `disposition` is `archive` or `superseded`. `ag search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status and disposition. The search page of the web view shows every doc.
 
 ### Review
 
 To answer a question in your own words, type in **Write my own answer** and save. On multiple-choice questions, you can also select suggestions. With JavaScript off, select the custom choice before saving. Use **Optional note** for context. **Edit answer** lets you revise a saved response.
 
-`az review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands.
+`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands.
 
 A reply takes one of four statuses: `addressed`, `done`, `declined` or `open`.
 
-`comments`, `url` and `review` take `--project <name>`, so they work from any folder. A hand-off that `az review --project` records names the project of the doc. It names the checkout only when the current folder belongs to that project. A repo nested in a checkout, such as a submodule, is not a checkout of the outer project, so its hand-off names no checkout.
+`comments`, `url` and `review` take `--project <name>`, so they work from any folder. A hand-off that `ag review --project` records names the project of the doc. It names the checkout only when the current folder belongs to that project. A repo nested in a checkout, such as a submodule, is not a checkout of the outer project, so its hand-off names no checkout.
 
 ### Brief
 
-`az brief` takes the web path or the full address of a doc or a sheet. It reads the local store, writes nothing and opens no connection, so run `az sync` first. For a doc, it prints the file, the open round, the open comments, the unanswered questions, the last hand-off and the next commands. For a sheet, it prints the tabs in order and the CSV file of each tab. It refuses a path that names no doc or sheet, or that could leave the store.
+`ag brief` takes the web path or the full address of a doc or a sheet. It reads the local store, writes nothing and opens no connection, so run `ag sync` first. For a doc, it prints the file, the open round, the open comments, the unanswered questions, the last hand-off and the next commands. For a sheet, it prints the tabs in order and the CSV file of each tab. It refuses a path that names no doc or sheet, or that could leave the store.
 
 ### Which agent wrote a reply
 
-A reply from an agent shows the agent and the machine, such as “claude on east”. `az` finds the agent from a variable of its shell. The first match in this order wins:
+A reply from an agent shows the agent and the machine, such as “claude on east”. `ag` finds the agent from a variable of its shell. The first match in this order wins:
 
 | Variable | Agent |
 |---|---|
@@ -58,11 +58,11 @@ A reply from an agent shows the agent and the machine, such as “claude on east
 | `ANTIGRAVITY_CONVERSATION_ID` | agy |
 | `CLAUDE_CODE_SESSION_ID`, or `CLAUDECODE` set to 1 | claude |
 
-Claude comes last, because an agent that Claude starts keeps the Claude variables. With no match, the reply shows “Agent on east”. `az doctor` names the variable that it used, and never its value.
+Claude comes last, because an agent that Claude starts keeps the Claude variables. With no match, the reply shows “Agent on east”. `ag doctor` names the variable that it used, and never its value.
 
 ### Hand-off records
 
-`az review` records the hand-off before it waits. The record names the agent, its session, the machine and your login name. It also names the project, and the worktree, branch, commit and uncommitted count of the checkout. A worktree under your home folder starts with `~`. With no home folder known, the record keeps only the name of the worktree folder. The record is a file in the `provenance/` folder of the doc. A second run with the same state writes no record.
+`ag review` records the hand-off before it waits. The record names the agent, its session, the machine and your login name. It also names the project, and the worktree, branch, commit and uncommitted count of the checkout. A worktree under your home folder starts with `~`. With no home folder known, the record keeps only the name of the worktree folder. The record is a file in the `provenance/` folder of the doc. A second run with the same state writes no record.
 
 The folded Details element on the doc page names the agent, machine, branch and commit of the latest record. It also marks a doc that changed after it. Every doc page has this element. Unfolded, it shows the path of the doc file from `~/.a3t` and the rest of the record. It also shows the first sync of the doc and its count of revisions. A copy icon on the path and on the worktree puts the value on the clipboard. A click outside the open list, or the Escape key, folds it.
 
@@ -71,22 +71,22 @@ The folded Details element on the doc page names the agent, machine, branch and 
 A doc that belongs to no single project lives in the user scope:
 
 ```bash
-az path --user                        # ~/.a3t/user: write docs in its docs/ folder
-az comments handoff --user            # read the comments on user/docs/handoff/index.md
+ag path --user                        # ~/.a3t/user: write docs in its docs/ folder
+ag comments handoff --user            # read the comments on user/docs/handoff/index.md
 ```
 
 Name the projects it touches in its frontmatter, as `projects: [myapp, infra]`. The web view shows it at `/u/docs/<doc>`, lists it on the start page, and links it from the page of each project it names.
 
 ## Sheets and pages
 
-A sheet is a table with tabs, one CSV file per tab. A page is one HTML file, or a folder with `index.html` and its assets. Both live in the project folder of the store, so each machine and the web view have them after `az sync`.
+A sheet is a table with tabs, one CSV file per tab. A page is one HTML file, or a folder with `index.html` and its assets. Both live in the project folder of the store, so each machine and the web view have them after `ag sync`.
 
 ```bash
-az sheets set runs --tab results results.csv   # write a tab, add it to the sheet
-az sheets list                                 # sheets and their tabs, in order
-az sheets get runs --tab results               # print a tab as CSV
-az pages add loss-chart chart.html             # a file or a folder with index.html
-az pages list                                  # pages and their sizes
+ag sheets set runs --tab results results.csv   # write a tab, add it to the sheet
+ag sheets list                                 # sheets and their tabs, in order
+ag sheets get runs --tab results               # print a tab as CSV
+ag pages add loss-chart chart.html             # a file or a folder with index.html
+ag pages list                                  # pages and their sizes
 ```
 
-The web view shows sheets read-only, one tab at a time. A page runs its scripts in a browser sandbox, so the scripts cannot call the web view as you. With `az serve --pages-host <host>`, pages get their own host name and run with no sandbox.
+The web view shows sheets read-only, one tab at a time. A page runs its scripts in a browser sandbox, so the scripts cannot call the web view as you. With `ag serve --pages-host <host>`, pages get their own host name and run with no sandbox.

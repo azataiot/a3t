@@ -609,7 +609,7 @@ fn codex_source_change_protects_existing_store_copy_until_relinked() {
     let alt_codex_home = s.root.join("alt-codex-home");
     write(&alt_codex_home.join("memories/MEMORY.md"), "# alternate\n");
 
-    let mut sync_cmd = s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, &["sync"]);
+    let mut sync_cmd = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["sync"]);
     sync_cmd.env("CODEX_HOME", &alt_codex_home);
     let out = sync_cmd.output().unwrap();
     assert_ok(&out);
@@ -642,7 +642,7 @@ fn codex_source_change_protects_existing_store_copy_until_relinked() {
         }
     }
     std::fs::write(&cfg_path, legacy_cfg).unwrap();
-    let mut legacy_sync = s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, &["sync"]);
+    let mut legacy_sync = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["sync"]);
     legacy_sync.env("CODEX_HOME", &alt_codex_home);
     let out = legacy_sync.output().unwrap();
     assert_ok(&out);
@@ -651,7 +651,7 @@ fn codex_source_change_protects_existing_store_copy_until_relinked() {
 
     // Explicit `memory link codex` switches to the new source.
     let mut link_cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &repo,
         &["memory", "link", "codex"],

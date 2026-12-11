@@ -119,7 +119,7 @@ fn setup() -> Setup {
 fn run_with(t: &Setup, args: &[&str], vars: &[(&str, &str)]) -> std::process::Output {
     let full = [&["data"], args].concat();
     let mut cmd =
-        t.s.command(env!("CARGO_BIN_EXE_az"), "alpha", &t.repo, &full);
+        t.s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &t.repo, &full);
     cmd.env("A3T_HF_COMMAND", &t.stub);
     for (k, v) in vars {
         cmd.env(k, v);
@@ -464,7 +464,7 @@ fn a_first_push_onto_an_existing_hub_repo_is_refused() {
     let d = kept(&t).display().to_string();
     let out = data(&t, &["push", "taken", &d, "--keep", &d]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("az data add"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("ag data add"), "{}", stderr(&out));
     assert_eq!(hf_log(&t.s), "");
     assert_ok(&data(
         &t,
