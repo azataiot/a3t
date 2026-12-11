@@ -13,6 +13,7 @@ mod filter;
 mod output;
 mod picker;
 mod render;
+mod slim;
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -64,6 +65,18 @@ enum WorktreeCommand {
         about = "Remove one worktree by exact name, branch, or path; keep its branch"
     )]
     Remove(RemoveArgs),
+    #[command(
+        about = "Delete the ignored build and dependency folders of kept worktrees, keeping their code; shows what it would delete unless --yes"
+    )]
+    Slim(slim::SlimArgs),
+    #[command(about = "Keep a worktree out of slim")]
+    Pin(slim::MarkArgs),
+    #[command(about = "Let slim take a pinned worktree again")]
+    Unpin(slim::MarkArgs),
+    #[command(
+        about = "Restore a worktree's dependencies: the [git.worktree.slim] warm commands, or the install its lockfiles call for"
+    )]
+    Warm(slim::MarkArgs),
 }
 
 #[derive(Args)]
@@ -210,6 +223,10 @@ pub fn run(args: WorktreeArgs, argv: &[OsString]) -> ExitCode {
         WorktreeCommand::Cp(cp_args) => cp(cp_args, &mut output),
         WorktreeCommand::Cd(cd_args) => cd(cd_args, &mut output),
         WorktreeCommand::Remove(remove_args) => remove(remove_args, &mut output),
+        WorktreeCommand::Slim(slim_args) => slim::slim(slim_args, &mut output),
+        WorktreeCommand::Pin(mark_args) => slim::pin(mark_args, true, &mut output),
+        WorktreeCommand::Unpin(mark_args) => slim::pin(mark_args, false, &mut output),
+        WorktreeCommand::Warm(mark_args) => slim::warm(mark_args, &mut output),
     };
     let failed = result.is_err();
     let written = output.finish(result.as_ref().err());
@@ -281,9 +298,16 @@ fn cd(args: CdArgs, output: &mut Output) -> anyhow::Result<()> {
             }
         }
     };
-    output.data = json!({"path": rows[picked].worktree.path.to_string_lossy()});
+    let path = &rows[picked].worktree.path;
+    output.data = json!({"path": path.to_string_lossy()});
     if !output.json {
-        println!("{}", rows[picked].worktree.path.display());
+        println!("{}", path.display());
+        if wt::slim::slimmed(path) {
+            eprintln!(
+                "{} was slimmed; `ag wt warm` restores its dependencies",
+                render::name(path)
+            );
+        }
     }
     Ok(())
 }
@@ -339,7 +363,13 @@ fn list(args: ListArgs, format: Option<Format>, output: &mut Output) -> anyhow::
                 if worktree.bare || worktree.prunable.is_some() {
                     Err("bare or prunable worktree".into())
                 } else {
-                    wt::status(&worktree.path).map_err(|error| error.to_string())
+                    wt::status(&worktree.path)
+                        .map(|mut status| {
+                            status.pinned = wt::slim::pinned(&worktree.path);
+                            status.slimmed = wt::slim::slimmed(&worktree.path);
+                            status
+                        })
+                        .map_err(|error| error.to_string())
                 }
             }),
         })
@@ -372,43 +402,48 @@ fn list(args: ListArgs, format: Option<Format>, output: &mut Output) -> anyhow::
 fn remove(args: RemoveArgs, output: &mut Output) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     let worktrees = wt::list(&cwd)?;
-    let path = cwd.join(&args.target).canonicalize().ok();
-    let matches: Vec<_> = worktrees
-        .iter()
-        .filter(|worktree| {
-            render::name(&worktree.path) == args.target
-                || worktree.branch.as_deref() == Some(args.target.as_str())
-                || worktree.path == Path::new(&args.target)
-                || path
-                    .as_ref()
-                    .is_some_and(|path| worktree.path.canonicalize().ok().as_ref() == Some(path))
-        })
-        .collect();
-    let worktree = match matches.as_slice() {
-        [worktree] => *worktree,
-        [] => {
-            return Err(failure(
-                "worktree_not_found",
-                format!("no worktree matches {}", args.target),
-                json!({}),
-            ));
-        }
-        _ => {
-            return Err(failure(
-                "ambiguous_worktree",
-                "multiple worktrees match; supply an absolute path",
-                json!({
-                    "candidates": matches.iter().map(|worktree| json!({"path": worktree.path.to_string_lossy(), "branch": worktree.branch})).collect::<Vec<_>>()
-                }),
-            ));
-        }
-    };
+    let worktree = resolve_target(&worktrees, &cwd, &args.target)?;
     wt::remove_checked(&cwd, &worktree.path, args.force)?;
     output.data = json!({"path": worktree.path.to_string_lossy(), "branch": worktree.branch, "branch_deleted": false, "forced": args.force});
     if !output.json {
         println!("{}", worktree.path.display());
     }
     Ok(())
+}
+
+// One worktree by exact name, branch, or path, as `remove` takes it.
+fn resolve_target<'a>(
+    worktrees: &'a [wt::Worktree],
+    cwd: &Path,
+    target: &str,
+) -> anyhow::Result<&'a wt::Worktree> {
+    let path = cwd.join(target).canonicalize().ok();
+    let matches: Vec<_> = worktrees
+        .iter()
+        .filter(|worktree| {
+            render::name(&worktree.path) == target
+                || worktree.branch.as_deref() == Some(target)
+                || worktree.path == Path::new(target)
+                || path
+                    .as_ref()
+                    .is_some_and(|path| worktree.path.canonicalize().ok().as_ref() == Some(path))
+        })
+        .collect();
+    match matches.as_slice() {
+        [worktree] => Ok(*worktree),
+        [] => Err(failure(
+            "worktree_not_found",
+            format!("no worktree matches {target}"),
+            json!({}),
+        )),
+        _ => Err(failure(
+            "ambiguous_worktree",
+            "multiple worktrees match; supply an absolute path",
+            json!({
+                "candidates": matches.iter().map(|worktree| json!({"path": worktree.path.to_string_lossy(), "branch": worktree.branch})).collect::<Vec<_>>()
+            }),
+        )),
+    }
 }
 
 fn add(args: AddArgs, output: &mut Output) -> anyhow::Result<()> {

@@ -234,7 +234,7 @@ pub(crate) fn name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn home_shortened(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn home_shortened(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.to_string_lossy().into_owned(),
@@ -265,6 +265,12 @@ fn state(row: &Row, with_current: bool) -> String {
             }
             if let Some(behind) = status.behind {
                 states.push(format!("behind={behind}"));
+            }
+            if status.pinned {
+                states.push("pinned".into());
+            }
+            if status.slimmed {
+                states.push("slimmed".into());
             }
         }
         Some(Err(_)) => states.push("status-unavailable".into()),
@@ -306,12 +312,13 @@ fn json_value(row: &Row, field: Field) -> serde_json::Value {
                 "available": true, "dirty": status.dirty(), "staged": status.staged,
                 "unstaged": status.unstaged, "untracked": status.untracked,
                 "conflicted": status.conflicted, "upstream": status.upstream,
-                "ahead": status.ahead, "behind": status.behind, "error": null,
+                "ahead": status.ahead, "behind": status.behind,
+                "pinned": status.pinned, "slimmed": status.slimmed, "error": null,
             }),
             Some(Err(error)) => serde_json::json!({
                 "available": false, "dirty": null, "staged": null, "unstaged": null,
                 "untracked": null, "conflicted": null, "upstream": null,
-                "ahead": null, "behind": null,
+                "ahead": null, "behind": null, "pinned": null, "slimmed": null,
                 "error": {"code": "status_unavailable", "message": error},
             }),
             None => serde_json::Value::Null,

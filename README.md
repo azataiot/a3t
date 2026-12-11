@@ -58,7 +58,7 @@ ag gives you these things:
 - **Secrets that agents use but do not see**: `ag secrets run -- <command>` passes secrets to a command. `ag` itself never prints a value, and a guard hook refuses a tool call that names a key file.
 - **Clean project repos**: the data is behind the `./a3t` link, and git ignores the link. Your project history holds no agent docs, memory or rules.
 - **Large data by pointer**: a dataset stays on a Xet hub. The store keeps one small file with the pinned revision.
-- **Worktrees for parallel agents**: `ag wt add` gives each agent its own checkout on a new branch, with the files that `.worktreeinclude` lists, such as `.env`, copied in and the store linked. `ag wt cd` and `ag wt list` find them again.
+- **Worktrees for parallel agents**: `ag wt add` gives each agent its own checkout on a new branch, with the files that `.worktreeinclude` lists, such as `.env`, copied in and the store linked. `ag wt cd` and `ag wt list` find them again, and `ag wt slim` frees the space their build folders take once you keep them.
 - **No service to operate**: agents use local files and `ag`. The store is a git repository. The web view is optional.
 ## How it works
 
