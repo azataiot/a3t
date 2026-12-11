@@ -11,6 +11,19 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.10.0](https://github.com/azataiot/ag/compare/v0.9.0...v0.10.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** point ag at an ag server with ag remote ([#43](https://github.com/azataiot/ag/issues/43)) ([b996d78](https://github.com/azataiot/ag/commit/b996d78944bef151f54e7c91ee558f30b0cce586))
+* **server:** add the ag server's data folder, people and tokens ([#37](https://github.com/azataiot/ag/issues/37)) ([311ad9f](https://github.com/azataiot/ag/commit/311ad9f60df1ac1d136c3284fa10cc4145104af1))
+* **server:** add the JSON API for agent sessions, docs and search ([#41](https://github.com/azataiot/ag/issues/41)) ([2f78f50](https://github.com/azataiot/ag/commit/2f78f505d4756d7ef73f2af043b27be056dd5cbb))
+* **server:** import a machine's store into the ag server ([#39](https://github.com/azataiot/ag/issues/39)) ([1b07376](https://github.com/azataiot/ag/commit/1b07376ed5427456a8513fcf4acc81e1e7a8b497))
+* **server:** let agents read comments and answer review rounds over the API ([#42](https://github.com/azataiot/ag/issues/42)) ([007c6de](https://github.com/azataiot/ag/commit/007c6debaac14a6e58a54baf0616eb1d0e946815))
+* **server:** serve docs, comments, review and memory over MCP ([#44](https://github.com/azataiot/ag/issues/44)) ([3ef974d](https://github.com/azataiot/ag/commit/3ef974d7a6c3c489fb459f46a10e08c7d94a06b6))
+* **server:** serve the web view from the ag server with per-person sign-in ([#38](https://github.com/azataiot/ag/issues/38)) ([f89081c](https://github.com/azataiot/ag/commit/f89081c18b47eabd57985fdc98eebf92d4a0b889))
+
 ## [0.9.0](https://github.com/azataiot/ag/compare/v0.8.0...v0.9.0) (2026-12-11)
 
 
