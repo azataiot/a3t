@@ -420,6 +420,41 @@ fn sync_stops_on_a_conflict_and_names_the_file() {
 }
 
 #[test]
+fn lines_that_two_machines_add_to_one_memory_file_both_arrive() {
+    let s = Sandbox::new();
+    s.setup("east");
+    s.setup("west");
+    let note = "projects/p/memory/claude/MEMORY.md";
+    let east = s.a3t_home("east");
+    let west = s.a3t_home("west");
+    std::fs::create_dir_all(east.join("projects/p/memory/claude")).unwrap();
+    std::fs::write(east.join(note), "# Memory\n- base\n").unwrap();
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    for (home, line) in [(&east, "- from east\n"), (&west, "- from west\n")] {
+        let mut text = std::fs::read_to_string(home.join(note)).unwrap();
+        text.push_str(line);
+        std::fs::write(home.join(note), text).unwrap();
+    }
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    let merged = std::fs::read_to_string(west.join(note)).unwrap();
+    assert!(
+        merged.contains("- from east") && merged.contains("- from west"),
+        "{merged}"
+    );
+    let remote = git(&s.root.join("store.git"), &["show", &format!("main:{note}")]);
+    assert!(
+        remote.contains("- from east") && remote.contains("- from west"),
+        "{remote}"
+    );
+    assert!(
+        !git(&west, &["ls-files"]).contains(".gitattributes"),
+        "the merge rule stays out of the store"
+    );
+}
+
+#[test]
 fn sync_never_stages_files_outside_a3t_paths() {
     let s = Sandbox::new();
     s.setup("east");

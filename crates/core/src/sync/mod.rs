@@ -38,6 +38,19 @@ const LOCK_FILE: &str = "a3t-sync.lock";
 // then fetches and rebases again, a few times at most.
 const PUSH_ATTEMPTS: usize = 3;
 
+// Agent memory is written a few lines at a time on each machine, most often
+// at the end of the same index file. Two machines that each add a line there
+// make a conflict in a plain rebase, and that conflict stops the sync of the
+// whole store. A union merge keeps the lines of both sides instead. The rule
+// lives in the clone's own info/attributes, so it is never a tracked file that
+// two versions of az could write differently, and it covers the replay
+// worktree too. Docs, rules and skills keep the plain merge: a conflict there
+// still stops the sync and names the file.
+pub const MERGE_ATTRIBUTES: [&str; 2] = [
+    "/memory/**/*.md merge=union",
+    "/projects/*/memory/**/*.md merge=union",
+];
+
 pub fn sync(home: &Home) -> Result<Vec<String>> {
     let settings = home.settings()?;
     let _turn = take_turn(&home.root)?;
@@ -51,6 +64,13 @@ pub fn sync(home: &Home) -> Result<Vec<String>> {
         &crate::docs::STORE_IGNORES,
         true,
     )?;
+    if home.root.join(".git").exists() {
+        ensure_lines(
+            &git_dir(&home.root)?.join("info").join("attributes"),
+            &MERGE_ATTRIBUTES,
+            true,
+        )?;
+    }
     let held = crate::screen::held_back(home)?;
     let held_paths: Vec<String> = held.iter().map(|h| h.path.clone()).collect();
     report.extend(held.iter().filter_map(crate::screen::Held::line));
