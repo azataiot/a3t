@@ -53,6 +53,13 @@ impl Error {
         }
     }
 
+    // Adds a sentence about what else happened in the same run. The kind
+    // stays, so a caller that branches on it still sees the first failure.
+    pub(crate) fn with_note(mut self, note: impl AsRef<str>) -> Self {
+        self.message.push_str(note.as_ref());
+        self
+    }
+
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }

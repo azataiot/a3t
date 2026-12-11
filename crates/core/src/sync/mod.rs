@@ -123,7 +123,20 @@ pub fn sync(home: &Home) -> Result<Vec<String>> {
                 held: &[],
             })
         };
-        report.push(told(store()?));
+        // The vault is a repo of its own. A conflict in a doc must not hold
+        // back the secrets too, so the vault still syncs, and the store's
+        // error is the one that ends the run.
+        let synced = match store() {
+            Ok(synced) => synced,
+            Err(e) => {
+                let vault_note = match vault_pass() {
+                    Ok(vault) => format!(". {}", vault.line),
+                    Err(vault) => format!(". {vault}"),
+                };
+                return Err(e.with_note(vault_note));
+            }
+        };
+        report.push(told(synced));
         report.push(vault_pass()?.line);
         // The store pass can merge in a list from a vault that this Mac has
         // not pulled yet, so each written list is followed by a vault pass

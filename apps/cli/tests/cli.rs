@@ -420,6 +420,32 @@ fn sync_stops_on_a_conflict_and_names_the_file() {
 }
 
 #[test]
+fn a_conflict_in_the_store_still_lets_the_vault_sync() {
+    let s = Sandbox::new();
+    s.setup("east");
+    s.setup("west");
+    let doc = "projects/p/docs/same.md";
+    for (machine, text) in [("east", "east text\n"), ("west", "west text\n")] {
+        let home = s.a3t_home(machine);
+        std::fs::create_dir_all(home.join("projects/p/docs")).unwrap();
+        std::fs::write(home.join(doc), text).unwrap();
+    }
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let vault = s.a3t_home("west").join("vault");
+    std::fs::create_dir_all(vault.join("global/key")).unwrap();
+    std::fs::write(vault.join("global/key/1.age"), "ciphertext\n").unwrap();
+    let out = s.az("west", &s.root, &["sync"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("same.md") && err.contains("vault:"), "{err}");
+    let remote_files = git(
+        &s.root.join("vault.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote_files.contains("global/key/1.age"), "{remote_files}");
+}
+
+#[test]
 fn lines_that_two_machines_add_to_one_memory_file_both_arrive() {
     let s = Sandbox::new();
     s.setup("east");
