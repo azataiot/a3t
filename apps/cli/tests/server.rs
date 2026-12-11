@@ -218,3 +218,34 @@ fn the_server_answers_people_by_their_tokens_and_records_who_wrote() {
         .unwrap();
     assert_eq!(sync.status().as_u16(), 404);
 }
+
+#[test]
+fn import_brings_a_store_to_the_server() {
+    let sb = Sandbox::new();
+    sb.setup("mac");
+    let store = sb.a3t_home("mac");
+    let doc = store.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "---\ntitle: Plan\n---\n\nShip it.\n").unwrap();
+    let local = store.join("projects/demo/local/notes.txt");
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, "this machine only").unwrap();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    text(&sb.az("host", &sb.root, &["server", "--data", data, "init"]));
+    let from = store.to_str().unwrap();
+    let said = text(&sb.az(
+        "host",
+        &sb.root,
+        &["server", "--data", data, "import", "--from", from],
+    ));
+    assert!(said.contains("copied from"), "{said}");
+    assert!(data_dir.join("projects/demo/docs/plan/index.md").is_file());
+    assert!(!data_dir.join("projects/demo/local/notes.txt").exists());
+    let again = text(&sb.az(
+        "host",
+        &sb.root,
+        &["server", "--data", data, "import", "--from", from],
+    ));
+    assert!(again.contains("nothing new to copy"), "{again}");
+}
