@@ -69,7 +69,8 @@ impl Sandbox {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR");
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("A3T_SERVE_TOKEN");
         for var in REPO_VARS.iter().chain(&AGENT_VARS) {
             cmd.env_remove(var);
         }

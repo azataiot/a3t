@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* `az serve --token` (or `A3T_SERVE_TOKEN`) requires an access token on every request, as a bearer header or a cookie from a login link. Off by default.
 * Sync keeps the lines of both machines when they add to the same agent memory file, instead of stopping on a conflict. The same holds for the lines that different versions of az add to the store's `.gitignore`.
 * A conflict in the store no longer stops the vault from syncing.
 * The session hooks sync only the session's own project. The edits of other projects stay on the machine until their own session or a plain `az sync`.

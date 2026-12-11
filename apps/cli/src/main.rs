@@ -201,6 +201,9 @@ enum Command {
         /// Optional separate host name dedicated to /pages/ so full JS pages run on their own origin
         #[arg(long = "pages-host")]
         pages_host: Option<String>,
+        /// Require this access token on every request (default: none, or A3T_SERVE_TOKEN)
+        #[arg(long)]
+        token: Option<String>,
     },
     /// Sheets: tables with tabs, one CSV file per tab
     Sheets {
@@ -431,8 +434,20 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
             listen,
             allow_hosts,
             pages_host,
+            token,
         } => {
-            serve::serve(home, &listen, &allow_hosts, pages_host.as_deref())?;
+            let token = token.or_else(|| {
+                std::env::var(serve::TOKEN_ENV)
+                    .ok()
+                    .filter(|t| !t.is_empty())
+            });
+            serve::serve(
+                home,
+                &listen,
+                &allow_hosts,
+                pages_host.as_deref(),
+                token.as_deref(),
+            )?;
             vec![]
         }
         Command::Sheets { action } => data_cmd::sheets(&home, &cwd, action)?,

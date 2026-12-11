@@ -29,12 +29,15 @@ The vault has these limits:
 - **Sandboxed files**: each file of a doc folder, and each page on the main host, runs in a browser sandbox. Its scripts cannot act as you on the web view.
 - **Store only**: the server refuses a path that leaves the store, sync keeps symlinks out of the store, and no page shows a path outside the store.
 - **Read-only sheets**: the web view cannot change a sheet.
+- **Access token, if you set one**: with `--token` or `A3T_SERVE_TOKEN`, every request needs the token, as a bearer header or the cookie that a login link sets. The server compares it in constant time. See [Access token](web-view.md#access-token).
 
 ## What `serve` does not protect
 
 `serve` has these limits:
 
-- **No login**: every person who reaches the address can read every doc, sheet and page, and can write comments. Put it behind a private network or a proxy that you trust.
+- **No login by default**: with no access token, every person who reaches the address can read every doc, sheet and page, and can write comments. Set a token, or put it behind a private network or a proxy that you trust.
+- **One shared token**: the token is the same for every person. It names no user and has no roles. Change it to shut everyone out, and restart `serve`.
+- **Token over plain HTTP**: on the listen address the token and its cookie cross the network unencrypted. Use the token on a named host behind the TLS proxy, or on a loopback address.
 - **No TLS**: `serve` speaks plain HTTP. Use a TLS proxy for a named host.
 - **No secrets, if you set it up so**: run it on a host set up with `--no-vault`, so no secret is on that host.
 - **Pages on `--pages-host`** run with no sandbox. Give that host only pages that you trust.

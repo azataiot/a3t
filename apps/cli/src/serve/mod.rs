@@ -1,3 +1,4 @@
+mod access;
 mod docs;
 mod feedback;
 mod inspector;
@@ -16,12 +17,16 @@ use axum::routing::{get, post};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+pub(crate) use access::ENV as TOKEN_ENV;
+
 pub(crate) fn serve(
     home: Home,
     listen: &str,
     allow_hosts: &[String],
     pages_host: Option<&str>,
+    token: Option<&str>,
 ) -> a3t_core::Result<()> {
+    let access = Arc::new(token.map(access::Access::new).transpose()?);
     let owner = a3t_core::user_settings::UserSettings::load()?
         .owner()
         .to_string();
@@ -49,6 +54,9 @@ pub(crate) fn serve(
             )));
         }
         println!("listening on {local}");
+        if access.is_some() {
+            eprintln!("a3t: every request needs the access token");
+        }
         let hosts = Arc::new(hosts);
         let pages_host_mw = Arc::new(pages_host.clone());
         let app = Arc::new(App {
@@ -96,6 +104,10 @@ pub(crate) fn serve(
             .layer(axum::middleware::from_fn(move |req, next| {
                 let (app, retry) = (app.clone(), retry.clone());
                 async move { sync::again_after_a_miss(app, retry, req, next).await }
+            }))
+            .layer(axum::middleware::from_fn(move |req, next| {
+                let access = access.clone();
+                async move { access::require(access, req, next).await }
             }))
             .layer(axum::middleware::from_fn(move |req, next| {
                 let hosts = hosts.clone();
