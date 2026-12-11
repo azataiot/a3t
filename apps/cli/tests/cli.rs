@@ -504,6 +504,48 @@ fn ignore_lines_that_two_machines_add_both_arrive() {
 }
 
 #[test]
+fn sync_plan_groups_the_changes_by_project_and_changes_nothing() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let home = s.a3t_home("east");
+    write(&home.join("projects/one/docs/a/index.md"), "a\n");
+    write(&home.join("projects/two/docs/b/index.md"), "b\n");
+    write(&home.join("user/docs/c/index.md"), "c\n");
+    let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
+    let out = s.az("east", &repo, &["sync", "--plan"]);
+    assert_ok(&out);
+    let text = stdout(&out);
+    assert!(text.contains("this folder: project one"), "{text}");
+    assert!(text.contains("project one: 1 changed file(s)"), "{text}");
+    assert!(text.contains("project two: 1 changed file(s)"), "{text}");
+    assert!(text.contains("shared: 1 changed file(s)"), "{text}");
+    assert!(text.contains("projects/two/docs/b/index.md"), "{text}");
+    let remote = git(&s.root.join("store.git"), &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(!remote.contains("docs/a/index.md"), "{remote}");
+}
+
+#[test]
+fn sync_here_takes_only_the_project_of_the_folder() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let home = s.a3t_home("east");
+    write(&home.join("projects/one/docs/a/index.md"), "a\n");
+    write(&home.join("projects/two/docs/b/index.md"), "b\n");
+    let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
+    let out = s.az("east", &repo, &["sync", "--here"]);
+    assert_ok(&out);
+    assert!(stdout(&out).contains("other projects"), "{}", stdout(&out));
+    let remote = git(&s.root.join("store.git"), &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(remote.contains("projects/one/docs/a/index.md"), "{remote}");
+    assert!(!remote.contains("projects/two/"), "{remote}");
+    assert!(home.join("projects/two/docs/b/index.md").exists());
+
+    let outside = s.az("east", &s.root, &["sync", "--here"]);
+    assert!(!outside.status.success());
+    assert!(stderr(&outside).contains("--here needs"), "{}", stderr(&outside));
+}
+
+#[test]
 fn sync_never_stages_files_outside_a3t_paths() {
     let s = Sandbox::new();
     s.setup("east");

@@ -132,7 +132,19 @@ enum Command {
         user: bool,
     },
     /// Commit a3t's own changes, pull with rebase and push, for the store and the vault
-    Sync,
+    Sync {
+        #[arg(
+            long,
+            help = "Take only the project of this folder; the edits of other projects stay on this machine"
+        )]
+        here: bool,
+        #[arg(
+            long,
+            conflicts_with = "here",
+            help = "List the changed files of each project and change nothing"
+        )]
+        plan: bool,
+    },
     /// Report the clones, their remotes and this repo's link
     Doctor,
     /// This machine's keys
@@ -389,7 +401,22 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
             all,
         } => docs_cmd::search(&home, words, limit, kind, disposition, all)?,
         Command::Url { doc, user, project } => docs_cmd::url(&home, &cwd, &doc, user, project)?,
-        Command::Sync => sync::sync(&home)?,
+        Command::Sync { here, plan } => {
+            let current = Project::find_optional(&cwd)?.map(|p| p.name);
+            if plan {
+                sync::plan(&home, current.as_deref())?
+            } else if here {
+                let Some(project) = current else {
+                    return Err(a3t_core::Error::new(format!(
+                        "--here needs a folder with an az.toml, and {} has none",
+                        cwd.display()
+                    )));
+                };
+                sync::sync_project(&home, &project)?
+            } else {
+                sync::sync(&home)?
+            }
+        }
         Command::Doctor => doctor::doctor(&home, &cwd),
         Command::Key { action } => return secrets_cmd::key(&home, action),
         Command::Secrets { action } => return secrets_cmd::secrets(&home, &cwd, action),

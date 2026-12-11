@@ -7,6 +7,8 @@
 | `az setup` | Clone the store and the vault, and write the settings of this machine |
 | `az init` | Link this repo to its project folder as `./a3t` |
 | `az sync` | Commit a3t’s own changes, pull with rebase and push, for the store and the vault |
+| `az sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine |
+| `az sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
 | `az doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
 | `az path [--user]` | Print the folder of this project, or the folder for docs that span projects |
 | `az config get <key>` | Print a `[workflow]` value from `az.toml`, with its default |

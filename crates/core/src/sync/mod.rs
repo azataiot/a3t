@@ -195,6 +195,52 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     Ok(report)
 }
 
+// The blast radius of a sync: what this machine has changed, grouped by
+// project, and which project a sync with `--here` would take. It reads git
+// status only, so it stages, commits and fetches nothing.
+pub fn plan(home: &Home, current: Option<&str>) -> Result<Vec<String>> {
+    let mut lines = vec![match current {
+        Some(project) => format!(
+            "this folder: project {project}. `az sync --here` takes it and the shared folders"
+        ),
+        None => "this folder: no project. `az sync` takes every project".to_string(),
+    }];
+    if !home.root.join(".git").exists() {
+        lines.push(format!("store: {} is not a git clone", home.root.display()));
+        return Ok(lines);
+    }
+    let mut args = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+    ];
+    args.extend(STORE_PATHS);
+    let status = git::run_raw(&home.root, &args)?;
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for entry in status.split('\0').filter(|e| e.len() > 3) {
+        let (code, path) = entry.split_at(3);
+        let group = match path.strip_prefix("projects/").and_then(|p| p.split_once('/')) {
+            Some((project, _)) => format!("project {project}"),
+            None => "shared".to_string(),
+        };
+        groups
+            .entry(group)
+            .or_default()
+            .push(format!("  {} {path}", code.trim()));
+    }
+    if groups.is_empty() {
+        lines.push("store: no changes on this machine".to_string());
+    }
+    for (group, paths) in groups {
+        lines.push(format!("{group}: {} changed file(s)", paths.len()));
+        lines.extend(paths);
+    }
+    Ok(lines)
+}
+
 // The changed, new and deleted files of every project but `project`, as
 // paths in the store. Sync holds them back like a screened file: it neither
 // stages them nor touches the working files. The key lists are left out,
