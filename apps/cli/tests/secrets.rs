@@ -289,7 +289,13 @@ fn the_vault_never_pushes_before_it_fetched() {
     let east = s.machine("east");
     assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
     assert_ok(&s.az("east", &s.root, &["sync"]));
-    assert_ok(&s.az_input("east", &east, &["secrets", "set", "OTHER_KEY"], SECRET));
+    // `secrets set` sends its secret at once, so the change for this sync to
+    // push is written by hand.
+    write(
+        &s.a3t_home("east")
+            .join("vault/global/OTHER_KEY/20261203T000000.000Z-east.value.age"),
+        "cipher\n",
+    );
 
     let bin = s.root.join("seen-bin");
     let seen = s.root.join("seen.log");
@@ -2905,4 +2911,85 @@ fn an_unreadable_keychain_falls_back_to_a_key_file_that_is_still_there() {
     assert_eq!(run_print(&s, "east", &east, &[], "API_KEY"), SECRET);
     let doctor = stdout(&s.az("east", &east, &["doctor"]));
     assert!(doctor.contains("Commands use the file at"), "{doctor}");
+}
+
+#[test]
+fn setting_a_secret_sends_that_secret_and_only_that_secret() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    // A change made by hand in the vault waits for a full sync.
+    write(
+        &s.a3t_home("east")
+            .join("vault/global/WAITING/20261203T000000.000Z-east.value.age"),
+        "cipher\n",
+    );
+    let out = s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("vault: committed"),
+        "{}",
+        stdout(&out)
+    );
+    let remote = git(
+        &s.root.join("vault.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains("/API_KEY/"), "{remote}");
+    assert!(!remote.contains("WAITING"), "{remote}");
+
+    // Another machine sees it after its own sync, with no sync on east.
+    let west = s.machine("west");
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    approve(&s, "east", "west");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let remote = git(
+        &s.root.join("vault.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains("WAITING"), "{remote}");
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    let listed = s.az("west", &west, &["secrets", "list"]);
+    assert!(stdout(&listed).contains("API_KEY"), "{}", stdout(&listed));
+}
+
+#[test]
+fn a_secret_that_cannot_be_sent_stays_and_the_next_sync_sends_it() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let vault = s.a3t_home("east").join("vault");
+    s.git(&vault, &["remote", "set-url", "origin", "../missing.git"]);
+    let out = s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("vault: not sent yet"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(stdout(&out).contains("API_KEY set"), "{}", stdout(&out));
+    s.git(
+        &vault,
+        &["remote", "set-url", "origin", &s.remote("vault.git")],
+    );
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let remote = git(
+        &s.root.join("vault.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains("/API_KEY/"), "{remote}");
+}
+
+#[test]
+fn deleting_a_secret_sends_the_delete() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
+    let out = s.az("east", &east, &["secrets", "delete", "API_KEY"]);
+    assert_ok(&out);
+    let remote = git(
+        &s.root.join("vault.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains(".deleted"), "{remote}");
 }

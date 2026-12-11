@@ -143,7 +143,6 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     // holds, and syncs again with the files of those projects held back,
     // so their pull merges the two edits in place.
     let store = || -> Result<Synced> {
-        let before = git::head_id(&home.root).ok().flatten();
         let first = store_pass(&deferred);
         let Err(e) = first else { return first };
         if scope.is_some() {
@@ -152,7 +151,7 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
         let Some(projects) = conflicted_projects(&e) else {
             return Err(e);
         };
-        if !take_back_own_commit(&home.root, before.as_deref(), &settings.machine) {
+        if !take_back_own_commit(&home.root, &settings.machine) {
             return Err(e);
         }
         let mut left = Vec::new();
@@ -250,6 +249,85 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     }
     report.extend(not_told);
     Ok(report)
+}
+
+// `az secrets set`, `delete`, `use` and `import` send the secrets that they
+// changed at once, so another machine's next sync has them. Every other
+// change in the vault waits for a full sync. A send that fails undoes
+// nothing: the change stays on this machine, and the next `az sync` sends it.
+// `paths` are folders or files inside the vault. Other secrets that changed
+// on this machine stay for the next `az sync`.
+pub fn send_secrets(home: &Home, paths: &[PathBuf]) -> Vec<String> {
+    match try_send_secrets(home, paths) {
+        Ok(lines) => lines,
+        Err(e) => vec![format!(
+            "vault: not sent yet, so the change stays on this machine until the next `az sync`: {e}"
+        )],
+    }
+}
+
+fn try_send_secrets(home: &Home, paths: &[PathBuf]) -> Result<Vec<String>> {
+    let settings = home.settings()?;
+    let vault = home.vault();
+    if settings.remotes.vault.is_none() || !vault.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let _turn = take_turn(&home.root)?;
+    // The keys of the machines go along: another machine checks the commit
+    // against them, and a new machine's first secret is useless to the rest
+    // without its key in the vault.
+    let mut sent: Vec<String> = ["recipients", "signers", ".gitignore"]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    sent.extend(
+        paths
+            .iter()
+            .filter_map(|p| p.strip_prefix(&vault).ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| !p.is_empty()),
+    );
+    let mut args = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+    ];
+    args.extend(VAULT_PATHS);
+    let status = git::run_raw(&vault, &args)?;
+    let held: Vec<String> = status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| {
+            !path.is_empty()
+                && !sent
+                    .iter()
+                    .any(|s| *path == s.as_str() || path.starts_with(&format!("{s}/")))
+        })
+        .map(String::from)
+        .collect();
+    let synced = sync_repo(Pass {
+        repo: &vault,
+        owned: &VAULT_PATHS,
+        links: Links::Carry,
+        label: "vault",
+        machine: &settings.machine,
+        signing: Some(vault_signing),
+        derived: None,
+        push_first: false,
+        machine_only: &[],
+        held: &held,
+        mergeable: &[],
+    })?;
+    let told = synced
+        .pushed
+        .then(|| crate::signal::tell_host(home))
+        .flatten();
+    let mut lines = synced.lines();
+    lines.extend(told);
+    Ok(lines)
 }
 
 // The blast radius of a sync: what this machine has changed, grouped by
@@ -362,29 +440,25 @@ fn conflicted_projects(e: &Error) -> Option<Vec<String>> {
     (!projects.is_empty()).then_some(projects)
 }
 
-// Takes back the one commit that this run made, when the branch is still at
-// it and no remote holds it. The files stay as they are, only unstaged.
-fn take_back_own_commit(root: &Path, before: Option<&str>, machine: &str) -> bool {
-    let Some(before) = before else {
-        return false;
+// Takes back the sync commit of this machine at HEAD, when it is the only
+// commit that the remote lacks. That is the commit this run made, or one that
+// an earlier run made and could not send. The files stay as they are, only
+// unstaged, so the next commit takes them again.
+fn take_back_own_commit(root: &Path, machine: &str) -> bool {
+    let held_by_remote = |rev: &str| {
+        git::run(root, &["branch", "-r", "--contains", rev])
+            .map(|out| !out.trim().is_empty())
+            .unwrap_or(true)
     };
-    let Ok(head) = git::run(root, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
-        return false;
-    };
-    if head == before
-        || git::run(root, &["rev-parse", "--verify", "HEAD^"])
-            .ok()
-            .as_deref()
-            != Some(before)
-        || git::run(root, &["log", "-1", "--format=%s", "HEAD"]).ok()
-            != Some(format!("{COMMIT_PREFIX}{machine}"))
+    if git::run(root, &["log", "-1", "--format=%s", "HEAD"]).ok()
+        != Some(format!("{COMMIT_PREFIX}{machine}"))
+        || held_by_remote("HEAD")
+        || !git::succeeds(root, &["rev-parse", "--verify", "--quiet", "HEAD^"])
+        || !held_by_remote("HEAD^")
     {
         return false;
     }
-    let on_remote = git::run(root, &["branch", "-r", "--contains", "HEAD"])
-        .map(|out| !out.trim().is_empty())
-        .unwrap_or(true);
-    !on_remote && git::run(root, &["reset", "--quiet", "--mixed", before]).is_ok()
+    git::run(root, &["reset", "--quiet", "--mixed", "HEAD^"]).is_ok()
 }
 
 // Files that sync writes itself from another source. The commits about to

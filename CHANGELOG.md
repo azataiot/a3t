@@ -6,6 +6,8 @@
 * A conflict in the store no longer stops the vault from syncing.
 * The session hooks sync only the session's own project. The edits of other projects stay on the machine until their own session or a plain `az sync`.
 * `az sync --here` syncs only the project of the current folder, and `az sync --plan` lists the changed files of each project without syncing.
+* A conflict in another project's files no longer stops the sync of this project. The two edits are merged in the file, and a file left with conflict markers is held back until the markers are gone. A full `az sync` syncs every other project around the conflict.
+* `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
 ## [0.7.1](https://github.com/azataiot/a3t/compare/v0.7.0...v0.7.1) (2026-12-08)
