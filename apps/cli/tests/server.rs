@@ -249,3 +249,149 @@ fn import_brings_a_store_to_the_server() {
     ));
     assert!(again.contains("nothing new to copy"), "{again}");
 }
+
+fn json(response: &mut ureq::http::Response<ureq::Body>) -> serde_json::Value {
+    let body = response.body_mut().read_to_string().unwrap();
+    serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"))
+}
+
+#[test]
+fn an_agent_session_reads_and_writes_docs_through_the_api() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = format!("Bearer {}", added.lines().nth(1).unwrap());
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}/api/v1{path}", server.base);
+    let send = |method: &str, path: &str, auth: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(url(path))
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap()
+    };
+
+    let mut started = send(
+        "POST",
+        "/sessions",
+        &person,
+        r#"{"agent":"claude","machine":"dev","harness_session":"abc-123"}"#,
+    );
+    assert_eq!(started.status().as_u16(), 201);
+    let started = json(&mut started);
+    let agent_token = started["token"].as_str().unwrap();
+    assert!(agent_token.starts_with("aga_"), "{started}");
+    assert_eq!(started["actor"], "claude, started by Ana, on dev");
+    let agent = format!("Bearer {agent_token}");
+
+    let mut again = send(
+        "POST",
+        "/sessions",
+        &agent,
+        r#"{"agent":"codex","machine":"dev"}"#,
+    );
+    assert_eq!(again.status().as_u16(), 403, "{}", json(&mut again));
+
+    let plan = "---\ntitle: Plan\n---\n\nShip the server.\n";
+    let body = serde_json::json!({"text": plan, "base": "new"}).to_string();
+    let mut created = send("PUT", "/p/demo/docs/plan", &agent, &body);
+    assert_eq!(created.status().as_u16(), 201);
+    let created = json(&mut created);
+    assert_eq!(created["changed"], true);
+    let duplicate = send("PUT", "/p/demo/docs/plan", &agent, &body);
+    assert_eq!(duplicate.status().as_u16(), 409);
+
+    let mut read = http
+        .get(&url("/p/demo/docs/plan"))
+        .header("Authorization", &person)
+        .call()
+        .unwrap();
+    assert_eq!(read.status().as_u16(), 200);
+    let read = json(&mut read);
+    assert_eq!(read["text"], plan);
+    assert_eq!(read["title"], "Plan");
+    assert_eq!(read["revision"], created["revision"]);
+
+    let revision = read["revision"].as_str().unwrap();
+    let edit = serde_json::json!({"text": format!("{plan}More.\n"), "base": revision});
+    let edited = send("PUT", "/p/demo/docs/plan", &person, &edit.to_string());
+    assert_eq!(edited.status().as_u16(), 200);
+    let stale = serde_json::json!({"text": "late", "base": revision});
+    let stale = send("PUT", "/p/demo/docs/plan", &agent, &stale.to_string());
+    assert_eq!(stale.status().as_u16(), 409);
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("projects/demo/docs/plan/index.md")).unwrap(),
+        format!("{plan}More.\n")
+    );
+
+    let mut listed = http
+        .get(&url("/p/demo/docs"))
+        .header("Authorization", &agent)
+        .call()
+        .unwrap();
+    assert_eq!(json(&mut listed)["docs"][0]["name"], "plan");
+    let mut found = http
+        .get(&url("/search?q=server"))
+        .header("Authorization", &agent)
+        .call()
+        .unwrap();
+    assert_eq!(found.status().as_u16(), 200);
+    let found = json(&mut found);
+    assert_eq!(found[0]["name"], "plan", "{found}");
+
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%an|%s", "-3"])
+        .current_dir(&data_dir)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    assert!(
+        log.contains("Ana|doc.write projects/demo/docs/plan/index.md"),
+        "{log}"
+    );
+    assert!(
+        log.contains("claude, started by Ana, on dev|doc.create projects/demo/docs/plan/index.md"),
+        "{log}"
+    );
+    let events = text(&ag(&["log"]));
+    assert!(events.contains("session.start"), "{events}");
+
+    let login = http
+        .get(&format!(
+            "{}/p/demo/docs/plan?ag_token={}",
+            server.base,
+            person.trim_start_matches("Bearer ")
+        ))
+        .call()
+        .unwrap();
+    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let through_cookie = http
+        .put(&url("/p/demo/docs/plan"))
+        .header("Cookie", &cookie)
+        .header("Content-Type", "application/json")
+        .send(r#"{"text":"from another site"}"#)
+        .unwrap();
+    assert_eq!(through_cookie.status().as_u16(), 403);
+
+    let ended = send("DELETE", "/sessions/current", &agent, "");
+    assert_eq!(ended.status().as_u16(), 200);
+    let after = http
+        .get(&url("/whoami"))
+        .header("Authorization", &agent)
+        .call()
+        .unwrap();
+    assert_eq!(after.status().as_u16(), 401);
+}

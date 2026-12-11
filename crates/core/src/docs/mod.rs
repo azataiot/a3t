@@ -1,6 +1,7 @@
 mod fold;
 mod frontmatter;
 mod history;
+mod put;
 mod questions;
 mod render;
 mod route;
@@ -12,6 +13,7 @@ pub use frontmatter::{body, frontmatter, is_finished, same_value, set_status_if_
 pub use history::{
     History, blob, changed_at, commit_times, content_id, history, read_blob, revision_text,
 };
+pub use put::{Base, Put, put, revision};
 pub use questions::{
     ParsedQuestions, QuestionBlock, QuestionOption, document_questions, next_question,
     render_questions_into_html,
