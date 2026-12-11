@@ -11,6 +11,14 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.9.0](https://github.com/azataiot/ag/compare/v0.8.0...v0.9.0) (2026-12-11)
+
+
+### Features
+
+* **worktree:** add ag worktree and ag shell ([#34](https://github.com/azataiot/ag/issues/34)) ([8af52e8](https://github.com/azataiot/ag/commit/8af52e84d58407e72502b1d240eec5783bd23d01))
+* **worktree:** add slim, pin, unpin and warm ([#35](https://github.com/azataiot/ag/issues/35)) ([c9d457a](https://github.com/azataiot/ag/commit/c9d457ab909fee08766ba6fd58f98e45cd2f73f5))
+
 ## [0.8.0](https://github.com/azataiot/ag/compare/v0.7.1...v0.8.0) (2026-12-11)
 
 
