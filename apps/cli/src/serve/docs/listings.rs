@@ -2,8 +2,8 @@ use super::{in_store, loaded_of};
 use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
-use a3t_core::docs::Scope;
-use a3t_core::{Home, comments, datasets, docs, pages, sheets};
+use ag_core::docs::Scope;
+use ag_core::{Home, comments, datasets, docs, pages, sheets};
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -11,7 +11,7 @@ use axum::response::Response;
 use std::collections::HashMap;
 
 fn listed<T>(
-    listing: a3t_core::Result<docs::Listed<T>>,
+    listing: ag_core::Result<docs::Listed<T>>,
     label: &str,
     unread: &mut Vec<String>,
 ) -> Vec<T> {
@@ -314,7 +314,7 @@ fn shows(entry: &Entry, filter: &HashMap<String, String>) -> bool {
             .is_none_or(|want| docs::same_value(entry.meta(key), want))
     };
     let status = entry.meta("status");
-    // A chosen disposition shows its docs, finished or not, as in `az search`.
+    // A chosen disposition shows its docs, finished or not, as in `ag search`.
     let status_shown = match filter.get("status").map(String::as_str) {
         None if filter.contains_key("disposition") => true,
         None | Some(ACTIVE) => !entry.doc.is_finished(),
@@ -390,13 +390,13 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
     let datasets = datasets
         .into_iter()
         .map(|d| DatasetRow {
-            when: a3t_core::secrets::stamp::epoch(&d.pushed_at).map(|t| view::ago(now, t)),
+            when: ag_core::secrets::stamp::epoch(&d.pushed_at).map(|t| view::ago(now, t)),
             revision: d.revision[..d.revision.len().min(12)].to_string(),
             name: d.name,
             repo: d.repo,
         })
         .collect();
-    let secret_names = match a3t_core::secrets::key_list::read(&app.home, &project) {
+    let secret_names = match ag_core::secrets::key_list::read(&app.home, &project) {
         Ok(list) => list.names,
         Err(e) => {
             unread.push(format!("secret names: {e}"));

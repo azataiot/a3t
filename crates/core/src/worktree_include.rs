@@ -22,7 +22,7 @@ pub fn doctor_line(home: &Home, cwd: &Path) -> Option<String> {
         Ok(State::Absent) => return None,
         Ok(State::Linked) => format!("./{name} links to the store"),
         Ok(State::Missing) => {
-            format!("the store holds {stored}, but ./{name} is missing. Run `az init`")
+            format!("the store holds {stored}, but ./{name} is missing. Run `ag init`")
         }
         Ok(State::Blocked(_)) => {
             format!("./{name} is blocked by another file, so the store file is not linked")

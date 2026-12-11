@@ -28,7 +28,7 @@ fn commented_plan(s: &Sandbox, machine: &str) -> PathBuf {
 
 fn reply_with(s: &Sandbox, repo: &Path, vars: &[(&str, &str)], text: &str) -> Output {
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         repo,
         &[
@@ -62,7 +62,7 @@ fn doctor_names_the_agent_variable_and_never_its_value() {
     let s = Sandbox::new();
     s.setup("alpha");
     let doctor = |vars: &[(&str, &str)]| {
-        let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, &["doctor"]);
+        let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["doctor"]);
         for (name, value) in vars {
             cmd.env(name, value);
         }
@@ -258,7 +258,7 @@ fn repo_in_review(s: &Sandbox, dir: &Path) -> PathBuf {
 
 fn review(s: &Sandbox, cwd: &Path, doc: &str, vars: &[(&str, &str)]) -> Output {
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         cwd,
         &["review", doc, "--poll", "1", "--timeout", "1"],
@@ -863,7 +863,7 @@ fn a_round_answer_names_its_agent() {
         ),
     );
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &repo,
         &["review", "plan", "--done"],
@@ -902,7 +902,7 @@ fn a_worktree_with_no_home_folder_keeps_only_its_name() {
     );
     let tree = s.root.join("home/Developer/myapp-wt/feature-x");
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &tree,
         &["review", "plan", "--poll", "1", "--timeout", "1"],
@@ -938,7 +938,7 @@ fn a_review_from_another_machine_with_no_session_writes_a_record() {
     review(&s, &repo, "plan", &[]);
     s.setup("beta");
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "beta",
         &repo,
         &["review", "plan", "--poll", "1", "--timeout", "1"],
@@ -1000,7 +1000,7 @@ fn a_home_that_is_no_folder_keeps_only_the_worktree_name() {
     let s = Sandbox::new();
     let repo = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &repo,
         &["review", "plan", "--poll", "1", "--timeout", "1"],
@@ -1038,7 +1038,7 @@ fn one_worktree_with_two_projects_writes_a_record_for_each() {
     );
     for dir in ["apps/one", "apps/two"] {
         let mut cmd = s.command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "alpha",
             &repo.join(dir),
             &[

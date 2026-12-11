@@ -571,7 +571,7 @@ pub fn push(
             format!(" --kind {kind}")
         };
         return Err(Error::new(format!(
-            "{repo} already exists on the hub: record it first with az data add {name} {repo}{kind_arg}"
+            "{repo} already exists on the hub: record it first with ag data add {name} {repo}{kind_arg}"
         )));
     }
     // A folder push mirrors the folder: files removed from it are removed on
@@ -717,7 +717,7 @@ fn check_target(target: &Path, repo_root: &Path) -> Result<()> {
         return Ok(());
     }
     Err(Error::new(format!(
-        "{} holds files that az data pull did not put there: move them away, or pull with --to an empty folder",
+        "{} holds files that ag data pull did not put there: move them away, or pull with --to an empty folder",
         target.display()
     )))
 }

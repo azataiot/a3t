@@ -91,7 +91,7 @@ fn init_before_setup_says_to_run_setup() {
     let repo = s.repo("work", "[project]\nname = \"demo\"\n");
     let out = s.az("east", &repo, &["init"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("az setup"));
+    assert!(stderr(&out).contains("ag setup"));
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn a_second_sync_on_one_machine_waits_for_the_first() {
     let held = std::fs::File::create(east.join(".git/a3t-sync.lock")).unwrap();
     held.lock().unwrap();
     let mut child = s
-        .command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"])
+        .command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -618,7 +618,7 @@ fn a_project_sync_leaves_an_unsent_commit_of_another_project_for_a_full_sync() {
     let out = s.az("east", &repo, &["sync", "--here"]);
     assert!(!out.status.success(), "{}", stdout(&out));
     assert!(
-        stderr(&out).contains("projects/two/docs/b/index.md") && stderr(&out).contains("az sync"),
+        stderr(&out).contains("projects/two/docs/b/index.md") && stderr(&out).contains("ag sync"),
         "{}",
         stderr(&out)
     );
@@ -799,7 +799,7 @@ fn sync_commits_the_vault_to_its_own_remote() {
 fn the_a3t_name_runs_the_same_binary() {
     let s = Sandbox::new();
     let link = s.root.join("a3t");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_az"), &link).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ag"), &link).unwrap();
     let repo = s.repo(
         "work",
         "[project]\nname = \"demo\"\n[workflow]\nbranch = \"pr\"\n",
@@ -1011,7 +1011,7 @@ fn a_half_finished_setup_is_not_treated_as_done() {
     let repo = s.repo("work", "[project]\nname = \"demo\"\n");
     let init = s.az("east", &repo, &["init"]);
     assert!(!init.status.success());
-    assert!(stderr(&init).contains("az setup"));
+    assert!(stderr(&init).contains("ag setup"));
 }
 
 #[test]
@@ -1106,7 +1106,7 @@ fn a_relative_a3t_home_still_gives_a_working_link() {
     std::fs::create_dir_all(&sub).unwrap();
     let relative = "../../home/a3t-east";
     let out = s
-        .command(env!("CARGO_BIN_EXE_az"), "east", &sub, &["init"])
+        .command(env!("CARGO_BIN_EXE_ag"), "east", &sub, &["init"])
         .env("A3T_HOME", relative)
         .output()
         .unwrap();
@@ -1253,7 +1253,7 @@ fn init_refuses_a_store_whose_clone_is_gone() {
     let repo = s.repo("work", "[project]\nname = \"demo\"\n");
     let out = s.az("east", &repo, &["init"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("az setup"));
+    assert!(stderr(&out).contains("ag setup"));
 }
 
 #[test]
@@ -1712,7 +1712,7 @@ fn an_inherited_git_dir_never_redirects_the_store() {
         "---\ntitle: x\n---\n\nx\n",
     );
     let out = s
-        .command(env!("CARGO_BIN_EXE_az"), "alpha", &s.root, &["sync"])
+        .command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["sync"])
         .env("GIT_DIR", decoy.join(".git"))
         .output()
         .unwrap();
@@ -1845,7 +1845,7 @@ fn review_returns_a_sent_round_until_an_agent_answers_it() {
     let text = stdout(&round);
     assert!(text.contains("round s-20261204T090100000-a"), "{text}");
     assert!(
-        text.contains("tighten step 2") && text.contains("az review plan-x --done"),
+        text.contains("tighten step 2") && text.contains("ag review plan-x --done"),
         "{text}"
     );
 
@@ -1890,7 +1890,7 @@ fn plan_in_review(s: &Sandbox) -> PathBuf {
 
 fn review_command(s: &Sandbox, repo: &Path, bin: &Path, timeout: &str) -> std::process::Command {
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "east",
         repo,
         &["review", "plan-x", "--poll", "1", "--timeout", timeout],
@@ -2353,7 +2353,7 @@ fn counted_sync(s: &Sandbox, machine: &str, bin: &Path, before_push: Option<&Pat
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), machine, &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), machine, &s.root, &["sync"]);
     cmd.env("PATH", path);
     if let Some(script) = before_push {
         cmd.env("BEFORE_FIRST_PUSH", script);
@@ -2419,7 +2419,7 @@ fn a_commit_that_replaces_the_one_of_the_sync_never_leaves_with_no_fetch() {
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
     let seen = std::fs::read_to_string(&seen).unwrap();
@@ -2458,7 +2458,7 @@ fn a_branch_name_that_looks_like_a_commit_id_does_not_choose_the_commit_to_push(
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
 
@@ -2498,7 +2498,7 @@ fn a_branch_switched_right_after_the_commit_gets_no_commit_of_the_other_branch()
         "switch-bin",
         "for a in \"$@\"; do if [ \"$a\" = commit ]; then \"$real\" \"$@\" || exit $?; \"$real\" -C \"$2\" checkout -q release; exit $?; fi; done",
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
     assert_eq!(git(&remote, &["rev-parse", "release"]), first);
@@ -2529,7 +2529,7 @@ fn a_clone_with_another_fetch_layout_never_pushes_before_it_fetched() {
             seen.display()
         ),
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
     let seen = std::fs::read_to_string(&seen).unwrap();
@@ -2551,7 +2551,7 @@ fn a_rewind_by_hand_right_after_the_push_makes_the_next_sync_fetch() {
         "rewind-bin",
         "for a in \"$@\"; do if [ \"$a\" = push ]; then case \"$*\" in *'/vault '*) ;; *) \"$real\" \"$@\"; status=$?; \"$real\" -C \"$2\" push --quiet --force origin HEAD~1:refs/heads/main; exit $status;; esac; break; fi; done",
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
     assert_eq!(
@@ -2606,7 +2606,7 @@ fn a_push_with_no_fetch_that_the_remote_refuses_takes_no_try_from_the_sync() {
             race = race.display(),
         ),
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
     let remote = git(
@@ -2659,7 +2659,7 @@ fn a_tracking_ref_that_moved_ahead_during_the_push_is_not_moved_back() {
             later = later.display(),
         ),
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
     assert_eq!(
@@ -2706,7 +2706,7 @@ fn a_push_that_loses_a_race_is_tried_again() {
             "cd '{}' && A3T_HOME='{}' A3T_MACHINE=west '{}' sync >/dev/null 2>&1\n",
             s.root.display(),
             s.a3t_home("west").display(),
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
         ),
     );
     write(&s.a3t_home("east").join("user/docs/east.md"), "east\n");
@@ -3148,7 +3148,7 @@ fn a_last_push_that_landed_with_a_lost_answer_is_a_push() {
         count = s.root.join("push.count").display(),
         west = s.a3t_home("west").display(),
         root = s.root.display(),
-        az = env!("CARGO_BIN_EXE_az"),
+        az = env!("CARGO_BIN_EXE_ag"),
         real = which("git").unwrap().display(),
     );
     write(&bin.join("git"), &script);
@@ -3189,7 +3189,7 @@ fn ssh_command_seen_by_git(s: &Sandbox, env: Option<&str>, home: Option<&Path>) 
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     if let Some(home) = home {
         cmd.env("HOME", home);
@@ -3408,7 +3408,7 @@ fn a_settled_store_syncs_nothing_new_with_few_git_commands() {
         "logging-bin",
         &format!("printf '%s\\n' \"$*\" >> '{}'", log.display()),
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     let out = cmd.output().unwrap();
     assert_ok(&out);
@@ -3488,7 +3488,7 @@ fn a_symlink_pushed_by_hand_during_a_sync_with_a_seen_ref_written_by_hand_stops_
             flag = flag.display(),
         ),
     );
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     let out = cmd.output().unwrap();
     assert!(flag.exists());
@@ -3545,7 +3545,7 @@ fn setup_owner_creates_private_config_dir_and_refuses_symlink_config() {
     s.setup("alpha");
     let config_dir = s.root.join("fresh-config");
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &s.root,
         &["setup", "--owner", "sam"],
@@ -3565,7 +3565,7 @@ fn setup_owner_creates_private_config_dir_and_refuses_symlink_config() {
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&outside, &file).unwrap();
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &s.root,
         &["setup", "--owner", "alex"],

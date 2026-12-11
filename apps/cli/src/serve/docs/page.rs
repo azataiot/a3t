@@ -3,8 +3,8 @@ use crate::serve::inspector::FilePreview;
 use crate::serve::pages::{MERMAID, PIERRE, content_type};
 use crate::serve::{App, Shared, blocking, home_crumb, project_crumb, render};
 use crate::view::{self, Ago, Crumb, Layout, MetaField, RoundView, ThreadView};
-use a3t_core::docs::Scope;
-use a3t_core::{comments, diff, docs, provenance};
+use ag_core::docs::Scope;
+use ag_core::{comments, diff, docs, provenance};
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -314,7 +314,7 @@ pub(in crate::serve) fn doc_page(
         send_url,
         reply_url,
         question_url,
-        ui_queue: matches!(scope, Scope::User) && a3t_core::ui_feedback::is_queue(&found),
+        ui_queue: matches!(scope, Scope::User) && ag_core::ui_feedback::is_queue(&found),
         diff_url,
         rev_url,
         blob,

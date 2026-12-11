@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-pub(crate) use a3t_core::signal::TOKEN_ENV as ENV;
+pub(crate) use ag_core::signal::TOKEN_ENV as ENV;
 pub(super) const QUERY: &str = "az_token";
 const COOKIE: &str = "a3t_token";
 const MIN_LEN: usize = 16;
@@ -24,13 +24,13 @@ pub(super) struct Access {
 }
 
 impl Access {
-    pub(super) fn new(token: &str) -> a3t_core::Result<Access> {
+    pub(super) fn new(token: &str) -> ag_core::Result<Access> {
         if token.len() < MIN_LEN
             || !token
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
         {
-            return Err(a3t_core::Error::invalid(format!(
+            return Err(ag_core::Error::invalid(format!(
                 "the access token must have at least {MIN_LEN} characters, each a letter, a digit or one of -._~ (try `openssl rand -hex 32`)"
             )));
         }

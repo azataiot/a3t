@@ -125,7 +125,7 @@ fn checkout(s: &Sandbox, name: &str) -> PathBuf {
 
 fn hand_off(s: &Sandbox, repo: &Path, doc: &str) {
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "east",
         repo,
         &["review", doc, "--poll", "1", "--timeout", "1"],
@@ -142,7 +142,7 @@ fn example(s: &Sandbox, repo: &Path) -> String {
         "doc       Rate limit plan (type plan, status in-review)".to_string(),
         format!("address   {ADDRESS}/p/myapp/docs/plan"),
         "file      ~/a3t-east/projects/myapp/docs/plan/index.md".to_string(),
-        "in repo   ./a3t/docs/plan/index.md in a checkout of myapp, after `az init`".to_string(),
+        "in repo   ./a3t/docs/plan/index.md in a checkout of myapp, after `ag init`".to_string(),
         "round     2 sent to agents, not answered. 3 open comments, 1 unanswered question"
             .to_string(),
         format!(
@@ -150,11 +150,11 @@ fn example(s: &Sandbox, repo: &Path) -> String {
             &commit[..12]
         ),
         format!("          worktree {} (main)", worktree.display()),
-        "next      az comments plan --project myapp".to_string(),
-        "          az comments plan --project myapp reply --status done <id> \"<text>\""
+        "next      ag comments plan --project myapp".to_string(),
+        "          ag comments plan --project myapp reply --status done <id> \"<text>\""
             .to_string(),
-        "          az review plan --project myapp --done".to_string(),
-        "          az review plan --project myapp".to_string(),
+        "          ag review plan --project myapp --done".to_string(),
+        "          ag review plan --project myapp".to_string(),
     ]
     .join("\n")
 }
@@ -207,9 +207,9 @@ fn a_brief_of_a_user_doc_with_no_comments_round_or_record_says_so() {
         "file      ~/a3t-east/user/docs/ui-feedback/index.md".to_string(),
         "round     none sent. 0 open comments, 0 unanswered questions".to_string(),
         "hand-off  none".to_string(),
-        "next      az comments ui-feedback --user".to_string(),
-        "          az comments ui-feedback --user reply --status done <id> \"<text>\"".to_string(),
-        "          az review ui-feedback --user".to_string(),
+        "next      ag comments ui-feedback --user".to_string(),
+        "          ag comments ui-feedback --user reply --status done <id> \"<text>\"".to_string(),
+        "          ag review ui-feedback --user".to_string(),
     ]
     .join("\n");
     for arg in [
@@ -242,9 +242,9 @@ fn a_brief_of_a_folder_doc_names_its_index_file() {
     );
     assert_eq!(
         lines[3],
-        "in repo   ./a3t/docs/spec/index.md in a checkout of myapp, after `az init`"
+        "in repo   ./a3t/docs/spec/index.md in a checkout of myapp, after `ag init`"
     );
-    assert_eq!(lines[6], "next      az comments spec --project myapp");
+    assert_eq!(lines[6], "next      ag comments spec --project myapp");
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_brief_of_a_sheet_names_its_tabs_in_order_and_the_file_of_each() {
     let want = [
         "sheet     Runs".to_string(),
         format!("address   {ADDRESS}/p/myapp/sheets/runs"),
-        "in repo   ./a3t/sheets/runs/ in a checkout of myapp, after `az init`".to_string(),
+        "in repo   ./a3t/sheets/runs/ in a checkout of myapp, after `ag init`".to_string(),
         "tabs      results  ~/a3t-east/projects/myapp/sheets/runs/results.csv".to_string(),
         "          b        ~/a3t-east/projects/myapp/sheets/runs/b.csv".to_string(),
     ]
@@ -358,7 +358,7 @@ fn a_brief_writes_nothing_and_opens_no_connection() {
     let (bin, log) = counting_git(&s);
     let out = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "east",
             &elsewhere(&s),
             &["brief", "/p/myapp/docs/plan"],
@@ -512,7 +512,7 @@ fn the_review_hint_names_the_project_flag() {
     assert_ok(&out);
     assert!(
         stdout(&out).contains(
-            "next: answer each comment with `az comments --project myapp plan reply <id> --status addressed|done|declined|open \"<text>\"`, then run `az review --project myapp plan --done` and `az review --project myapp plan` again."
+            "next: answer each comment with `ag comments --project myapp plan reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review --project myapp plan --done` and `ag review --project myapp plan` again."
         ),
         "{}",
         stdout(&out)
@@ -565,7 +565,7 @@ fn a_hand_off_with_a_project_flag_names_the_checkout_only_from_that_project() {
         ("from-myapp", mine.clone()),
     ] {
         let mut cmd = s.command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "east",
             &cwd,
             &["review", doc, "--project", "myapp", "--timeout", "0"],

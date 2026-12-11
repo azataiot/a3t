@@ -1,5 +1,5 @@
-use a3t_core::docs::Scope;
-use a3t_core::{Home, Project, Result, sync};
+use ag_core::docs::Scope;
+use ag_core::{Home, Project, Result, sync};
 use clap::Subcommand;
 use std::path::Path;
 
@@ -56,13 +56,13 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
     if done {
         let author = format!("agent@{}", home.settings()?.machine);
         let by = detected_agent();
-        let round = a3t_core::review::done(home, scope, &doc, &author, by.as_ref())?;
+        let round = ag_core::review::done(home, scope, &doc, &author, by.as_ref())?;
         let mut lines = vec![format!("answered round {round}")];
         lines.extend(sync::sync(home)?);
         return Ok(lines);
     }
     record_handoff(home, scope, &doc, cwd, named.as_deref());
-    use a3t_core::review::{Outcome, wait};
+    use ag_core::review::{Outcome, wait};
     let outcome = wait(
         home,
         scope,
@@ -90,11 +90,11 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
             }
             if round.verdict == "approve" {
                 lines.push(format!(
-                    "next: approved. Run `az review{flag} {doc} --done` and proceed."
+                    "next: approved. Run `ag review{flag} {doc} --done` and proceed."
                 ));
             } else {
                 lines.push(format!(
-                    "next: answer each comment with `az comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `az review{flag} {doc} --done` and `az review{flag} {doc}` again."
+                    "next: answer each comment with `ag comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review{flag} {doc} --done` and `ag review{flag} {doc}` again."
                 ));
             }
             if !questions.is_empty() {
@@ -118,7 +118,7 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
 }
 
 pub fn brief(home: &Home, address: &str) -> Result<Vec<String>> {
-    let brief = a3t_core::brief::brief(home, address)?;
+    let brief = ag_core::brief::brief(home, address)?;
     for warning in &brief.warnings {
         eprintln!("a3t: {warning}");
     }
@@ -128,20 +128,20 @@ pub fn brief(home: &Home, address: &str) -> Result<Vec<String>> {
 pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
     match action {
         DocsAction::Check { doc, user, project } => {
-            use a3t_core::docs;
+            use ag_core::docs;
             let project = doc_project(cwd, user, project.as_deref())?;
             let scope = project.as_deref().map_or(Scope::User, Scope::Project);
             let found = docs::find(home, scope, &doc)?;
             let parsed = docs::document_questions(&docs::read(&found)?);
             if !parsed.errors.is_empty() {
-                return Err(a3t_core::Error::new(parsed.errors.join("\n")));
+                return Err(ag_core::Error::new(parsed.errors.join("\n")));
             }
             Ok(vec![format!(
                 "{doc}: {} questions checked",
                 parsed.blocks.len()
             )])
         }
-        DocsAction::Fold => a3t_core::docs::fold(home),
+        DocsAction::Fold => ag_core::docs::fold(home),
     }
 }
 
@@ -153,12 +153,12 @@ pub fn search(
     disposition: Option<String>,
     all: bool,
 ) -> Result<Vec<String>> {
-    let filter = a3t_core::search::Filter {
+    let filter = ag_core::search::Filter {
         kind,
         disposition,
         all,
     };
-    let hits = a3t_core::search::search(home, &words.join(" "), limit, &filter)?;
+    let hits = ag_core::search::search(home, &words.join(" "), limit, &filter)?;
     if hits.is_empty() {
         Ok(vec!["No matches".to_string()])
     } else {
@@ -188,7 +188,7 @@ pub fn url(
 ) -> Result<Vec<String>> {
     let project = doc_project(cwd, user, project.as_deref())?;
     let scope = project.as_deref().map_or(Scope::User, Scope::Project);
-    Ok(vec![a3t_core::docs::url(home, scope, doc)?])
+    Ok(vec![ag_core::docs::url(home, scope, doc)?])
 }
 
 pub fn comments(
@@ -201,11 +201,11 @@ pub fn comments(
 ) -> Result<Vec<String>> {
     let project = doc_project(cwd, user, project.as_deref())?;
     let scope = project.as_deref().map_or(Scope::User, Scope::Project);
-    let found = a3t_core::docs::find(home, scope, doc)?;
+    let found = ag_core::docs::find(home, scope, doc)?;
     let path = found.comments_dir();
     match action {
         None => {
-            let loaded = a3t_core::comments::load(&path)?;
+            let loaded = ag_core::comments::load(&path)?;
             for bad in &loaded.unreadable {
                 eprintln!("a3t: cannot read {bad}");
             }
@@ -216,13 +216,13 @@ pub fn comments(
         Some(CommentAction::Reply { id, status, text }) => {
             let author = format!("agent@{}", home.settings()?.machine);
             let by = detected_agent();
-            a3t_core::comments::reply(&path, &id, &author, by.as_ref(), &status, &text)?;
+            ag_core::comments::reply(&path, &id, &author, by.as_ref(), &status, &text)?;
             Ok(vec![format!("replied to {id} ({status})")])
         }
     }
 }
 
-fn question_text(q: &a3t_core::comments::QuestionAnswer) -> String {
+fn question_text(q: &ag_core::comments::QuestionAnswer) -> String {
     let mut parts = Vec::new();
     if !q.choices.is_empty() {
         parts.push(q.choices.join(", "));
@@ -238,7 +238,7 @@ fn question_text(q: &a3t_core::comments::QuestionAnswer) -> String {
     )
 }
 
-fn thread_text(t: &a3t_core::comments::Thread) -> String {
+fn thread_text(t: &ag_core::comments::Thread) -> String {
     let context = match &t.ui_target {
         Some(target) => {
             let mut line = format!("  UI: {} on {}", target.label, target.page());
@@ -273,8 +273,8 @@ fn thread_text(t: &a3t_core::comments::Thread) -> String {
     )
 }
 
-fn detected_agent() -> Option<a3t_core::agent::Detected> {
-    let found = a3t_core::agent::from_env();
+fn detected_agent() -> Option<ag_core::agent::Detected> {
+    let found = ag_core::agent::from_env();
     if let Some(warning) = &found.warning {
         eprintln!("a3t: {warning}");
     }
@@ -287,7 +287,7 @@ fn doc_project(cwd: &Path, user: bool, named: Option<&str>) -> Result<Option<Str
     match (user, named) {
         (true, _) => Ok(None),
         (false, Some(name)) => {
-            a3t_core::docs::check_part(name)?;
+            ag_core::docs::check_part(name)?;
             Ok(Some(name.to_string()))
         }
         (false, None) => Ok(Some(Project::find(cwd)?.name)),
@@ -299,7 +299,7 @@ fn doc_project(cwd: &Path, user: bool, named: Option<&str>) -> Result<Option<Str
 // wait, which knows when that is fine. With --project the record names the
 // doc project, and the checkout only when the current folder belongs to it.
 fn record_handoff(home: &Home, scope: Scope, doc: &str, cwd: &Path, named: Option<&str>) {
-    let Ok(found) = a3t_core::docs::find(home, scope, doc) else {
+    let Ok(found) = ag_core::docs::find(home, scope, doc) else {
         return;
     };
     let here = Project::find_optional(cwd).ok().flatten();
@@ -307,13 +307,13 @@ fn record_handoff(home: &Home, scope: Scope, doc: &str, cwd: &Path, named: Optio
     let (project, checkout) = match named {
         None => (here_name, true),
         Some(_) => {
-            let (stored, _) = a3t_core::docs::stored_names(home, &found);
+            let (stored, _) = ag_core::docs::stored_names(home, &found);
             let same = here_name.is_some() && here_name == stored;
             (stored, same)
         }
     };
     let by = detected_agent();
-    if let Err(e) = a3t_core::provenance::record(
+    if let Err(e) = ag_core::provenance::record(
         home,
         &found,
         checkout.then_some(cwd),

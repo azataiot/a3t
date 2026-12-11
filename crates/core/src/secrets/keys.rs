@@ -36,7 +36,7 @@ pub fn load_identity() -> Result<Identity> {
         Ok(Some(text)) => parse_identity(&text, &slot.describe()),
         Ok(None) if file.exists() => {
             // A failed move keeps the file, so the command still works and
-            // `az doctor` reports the key as a file. Another process may
+            // `ag doctor` reports the key as a file. Another process may
             // have moved it meanwhile, so the keychain is read again first.
             let _ = migrate_identity(&slot, &file);
             match slot.find() {
@@ -45,7 +45,7 @@ pub fn load_identity() -> Result<Identity> {
             }
         }
         Ok(None) => Err(Error::new(format!(
-            "no key in {}: run `az key init`",
+            "no key in {}: run `ag key init`",
             slot.describe()
         ))),
         // A locked keychain, as over SSH, must not hide a key that is
@@ -58,7 +58,7 @@ pub fn load_identity() -> Result<Identity> {
 fn read_identity_file(path: &Path) -> Result<Identity> {
     let text = Zeroizing::new(
         std::fs::read_to_string(path)
-            .map_err(|_| Error::new(format!("no key at {}: run `az key init`", path.display())))?,
+            .map_err(|_| Error::new(format!("no key at {}: run `ag key init`", path.display())))?,
     );
     parse_identity(&text, &path.display().to_string())
 }
@@ -185,7 +185,7 @@ fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
     }
 }
 
-// For `az doctor`. It names where the key is, never the key.
+// For `ag doctor`. It names where the key is, never the key.
 pub fn identity_line() -> String {
     let file = match identity_path() {
         Ok(file) => file,
@@ -199,7 +199,7 @@ pub fn identity_line() -> String {
                 file.display()
             );
         }
-        Ok(None) => return "machine key: none, run `az key init`".to_string(),
+        Ok(None) => return "machine key: none, run `ag key init`".to_string(),
         Err(e) => return format!("machine key: {e}"),
     };
     match (slot.find(), file.exists()) {
@@ -210,7 +210,7 @@ pub fn identity_line() -> String {
                 .is_ok_and(|text| text.trim() == stored.trim());
             if same {
                 format!(
-                    "machine key: in {}, and the same key is still a file at {}. Run `az key init` to delete the file",
+                    "machine key: in {}, and the same key is still a file at {}. Run `ag key init` to delete the file",
                     slot.describe(),
                     file.display()
                 )
@@ -223,11 +223,11 @@ pub fn identity_line() -> String {
             }
         }
         (Ok(None), true) => format!(
-            "machine key: a file at {}. Run `az key init` to move it into {}",
+            "machine key: a file at {}. Run `ag key init` to move it into {}",
             file.display(),
             slot.describe()
         ),
-        (Ok(None), false) => "machine key: none, run `az key init`".to_string(),
+        (Ok(None), false) => "machine key: none, run `ag key init`".to_string(),
         (Err(e), true) => format!(
             "machine key: cannot read {}: {e}. Commands use the file at {} until it can be read",
             slot.describe(),
@@ -255,7 +255,7 @@ pub fn recipients(vault: &Path) -> Result<Vec<Recipient>> {
         })
         .collect::<Result<_>>()?;
     if keys.is_empty() {
-        return Err(Error::new("vault/recipients is empty: run `az key init`"));
+        return Err(Error::new("vault/recipients is empty: run `ag key init`"));
     }
     Ok(keys)
 }
@@ -280,7 +280,7 @@ pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
         Some(slot) if slot.find()?.is_none() => {
             match slot.store_checked(Identity::generate().to_string().expose_secret()) {
                 Ok(()) => report.push(format!("key created in {}", slot.describe())),
-                // Another az stored its key between the check and the add.
+                // Another ag stored its key between the check and the add.
                 // The keychain keeps one item per account, so use that key.
                 Err(_) if slot.find()?.is_some() => {}
                 Err(e) => return Err(e),
@@ -291,7 +291,7 @@ pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
     let tag = file_tag(machine)?;
     let public = load_identity()?.to_public().to_string();
     if put_file(&vault.join("recipients").join(&tag), &format!("{public}\n"))? {
-        report.push(format!("{machine} added to vault/recipients. Run `az secrets rotate` so old secrets open here too"));
+        report.push(format!("{machine} added to vault/recipients. Run `ag secrets rotate` so old secrets open here too"));
     }
 
     let signing = signing_key_path()?;
@@ -460,7 +460,7 @@ pub fn recovery(home: &Home) -> Result<Vec<String>> {
     }
     Ok(vec![
         "recovery key stored and proven by a test decrypt".to_string(),
-        "run `az secrets rotate` so every secret also opens with it".to_string(),
+        "run `ag secrets rotate` so every secret also opens with it".to_string(),
     ])
 }
 
@@ -468,7 +468,7 @@ fn vault_of(home: &Home) -> Result<PathBuf> {
     let vault = home.vault();
     if !vault.join(".git").exists() {
         return Err(Error::new(format!(
-            "no vault at {}: run `az setup`",
+            "no vault at {}: run `ag setup`",
             vault.display()
         )));
     }
@@ -631,14 +631,14 @@ fn keychain_get(service: &str, account: &str) -> Result<Option<String>> {
 #[cfg(not(target_os = "macos"))]
 fn keychain_store(_: &str) -> Result<()> {
     Err(Error::new(
-        "recovery key storage uses the macOS keychain. Run `az key recovery` on macOS",
+        "recovery key storage uses the macOS keychain. Run `ag key recovery` on macOS",
     ))
 }
 
 #[cfg(not(target_os = "macos"))]
 fn keychain_find() -> Result<Option<String>> {
     Err(Error::new(
-        "recovery key storage uses the macOS keychain. Run `az key recovery` on macOS",
+        "recovery key storage uses the macOS keychain. Run `ag key recovery` on macOS",
     ))
 }
 

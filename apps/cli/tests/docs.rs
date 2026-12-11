@@ -217,7 +217,7 @@ fn doctor_and_the_session_hook_name_a_flat_doc() {
             && doctor.contains("flat doc: user/docs/loose.md"),
         "{doctor}"
     );
-    assert!(doctor.contains("az docs fold"), "{doctor}");
+    assert!(doctor.contains("ag docs fold"), "{doctor}");
     assert!(!doctor.contains("fine"), "{doctor}");
 
     let hook = s.az("alpha", &repo, &["hook", "session-start"]);
@@ -227,7 +227,7 @@ fn doctor_and_the_session_hook_name_a_flat_doc() {
         text.contains("projects/myapp/docs/stray.md") && text.contains("user/docs/loose.md"),
         "{text}"
     );
-    assert_eq!(text.matches("az docs fold").count(), 2, "{text}");
+    assert_eq!(text.matches("ag docs fold").count(), 2, "{text}");
 
     let list = stdout(&s.az("alpha", &s.root, &["search", "x"]));
     assert!(!list.contains("stray") && !list.contains("loose"), "{list}");
@@ -247,7 +247,7 @@ fn sync_holds_back_a_file_over_the_size_limit_and_syncs_the_rest() {
     let text = sync(&s, "alpha");
     assert!(
         text.contains("held back projects/myapp/docs/report/records.csv")
-            && text.contains("az data push"),
+            && text.contains("ag data push"),
         "{text}"
     );
     let remote = remote_files(&s);

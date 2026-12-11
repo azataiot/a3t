@@ -5,7 +5,7 @@ const TABLE: &str = "sandbox_workspace_write";
 const KEY: &str = "writable_roots";
 const HEAD: &str = "# az hooks install --permissions writes this file. az replaces any change.";
 
-// `allow` runs the command outside the sandbox, so `az sync` can write the
+// `allow` runs the command outside the sandbox, so `ag sync` can write the
 // store's `.git` and reach its remote. Codex reads every `.rules` file in the
 // folder, and the most restrictive match wins, so the secret changes still
 // prompt and a rule of the owner that forbids more still holds.

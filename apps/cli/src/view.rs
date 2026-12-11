@@ -1,8 +1,8 @@
 use crate::assets;
-use a3t_core::brief::plain;
-use a3t_core::comments::{Reply, Round, Thread};
-use a3t_core::docs::Route;
-use a3t_core::secrets::stamp;
+use ag_core::brief::plain;
+use ag_core::comments::{Reply, Round, Thread};
+use ag_core::docs::Route;
+use ag_core::secrets::stamp;
 
 pub struct Crumb {
     pub label: String,
@@ -74,10 +74,10 @@ pub fn doc_prompt(title: &str, project: Option<&str>, name: &str) -> String {
         None => "in my user docs".to_string(),
     };
     [
-        format!("Join the work on the a3t doc \"{}\" {place}.", plain(title)),
-        "a3t keeps docs, comments and review rounds in a git store. The az command reads it."
+        format!("Join the work on the ag doc \"{}\" {place}.", plain(title)),
+        "ag keeps docs, comments and review rounds in a git store. The ag command reads it (az on an older install)."
             .to_string(),
-        format!("1. Run `az sync`, then `az brief {}`.", route.path()),
+        format!("1. Run `ag sync`, then `ag brief {}`.", route.path()),
         "2. Read the doc file and the open comments that the brief names.".to_string(),
         "3. Tell me in three lines what the doc asks for and what you will do first.".to_string(),
         PROMPT_END.to_string(),
@@ -92,11 +92,11 @@ pub fn sheet_prompt(title: &str, project: &str, name: &str) -> String {
     };
     [
         format!(
-            "Join the work on the a3t sheet \"{}\" in project {project}.",
+            "Join the work on the ag sheet \"{}\" in project {project}.",
             plain(title)
         ),
-        "a3t keeps docs, sheets and pages in a git store. The az command reads it.".to_string(),
-        format!("1. Run `az sync`, then `az brief {}`.", route.path()),
+        "ag keeps docs, sheets and pages in a git store. The ag command reads it (az on an older install).".to_string(),
+        format!("1. Run `ag sync`, then `ag brief {}`.", route.path()),
         "2. Read the tab files that the brief names.".to_string(),
         "3. Tell me in three lines what the sheet holds and what you will do first.".to_string(),
         PROMPT_END.to_string(),
@@ -104,7 +104,8 @@ pub fn sheet_prompt(title: &str, project: &str, name: &str) -> String {
     .join("\n")
 }
 
-const PROMPT_END: &str = "If az is missing or has no brief command, stop and tell me.";
+const PROMPT_END: &str =
+    "If neither ag nor az is there, or it has no brief command, stop and tell me.";
 
 pub struct Ago {
     pub short: String,
@@ -431,7 +432,7 @@ pub struct Handoff {
     pub session: Option<String>,
 }
 
-pub fn handoff(r: &a3t_core::provenance::Record, blob: &str) -> Handoff {
+pub fn handoff(r: &ag_core::provenance::Record, blob: &str) -> Handoff {
     Handoff {
         who: match &r.agent {
             Some(agent) => format!("{agent} on {}", r.machine),
@@ -490,7 +491,7 @@ impl Handoff {
     }
 }
 
-pub fn history_rows(h: &a3t_core::docs::History, imported: bool) -> Vec<MetaField> {
+pub fn history_rows(h: &ag_core::docs::History, imported: bool) -> Vec<MetaField> {
     if h.revisions == 0 {
         return Vec::new();
     }

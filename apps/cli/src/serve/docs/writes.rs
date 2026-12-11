@@ -1,7 +1,7 @@
 use super::{DocCommentPath, DocPath};
 use crate::serve::{App, Shared, blocking, fail, same_origin};
-use a3t_core::docs::Scope;
-use a3t_core::{comments, docs};
+use ag_core::docs::Scope;
+use ag_core::{comments, docs};
 use axum::extract::{Form, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};

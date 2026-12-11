@@ -1,7 +1,7 @@
 # Web view
 
 ```bash
-az serve --listen 127.0.0.1:3410 --allow-host a3t.example
+ag serve --listen 127.0.0.1:3410 --allow-host a3t.example
 ```
 
 `serve` shows the docs, sheets and pages of the store, and takes comments on docs. It answers only its listen address and each host name that `--allow-host` gives.
@@ -12,7 +12,7 @@ By default the web view has no login. To require one shared token on every reque
 
 ```bash
 export A3T_SERVE_TOKEN="$(openssl rand -hex 32)"
-az serve --listen 127.0.0.1:3410 --allow-host a3t.example
+ag serve --listen 127.0.0.1:3410 --allow-host a3t.example
 ```
 
 `--token <token>` does the same, but other users of the host can see a command line, so the environment is the better place. A token has at least 16 characters, each a letter, a digit or one of `-._~`. With no token, `serve` answers every request as before.
@@ -26,19 +26,19 @@ Any other request gets status 401. A link with an old token still shows the page
 
 The cookie is `Secure` only when the TLS proxy marks the request with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`), so let the proxy set that header. Caddy does by default; nginx needs `proxy_set_header X-Forwarded-Proto $scheme;`. Without the mark the cookie is not `Secure` and has no `SameSite` value. A browser that treats that as `Lax`, such as Chrome, may then not send it for the files that a sandboxed page or doc file loads.
 
-`az sync` tells the host with the same token when its machine has `A3T_SERVE_TOKEN` set, the host's own machine too. `serve --token` alone does not give the token to `az sync`, so set the variable instead. One machine sends one token: a machine that runs its own `serve` with one token cannot tell another host that uses a different one. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
+`ag sync` tells the host with the same token when its machine has `A3T_SERVE_TOKEN` set, the host's own machine too. `serve --token` alone does not give the token to `ag sync`, so set the variable instead. One machine sends one token: a machine that runs its own `serve` with one token cannot tell another host that uses a different one. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
 
 Name the address of the web view one time, on any machine. It goes to the store, so every machine has it after a sync:
 
 ```bash
-az setup --web-url https://a3t.example
-az url plan                          # https://a3t.example/p/myapp/docs/plan
+ag setup --web-url https://a3t.example
+ag url plan                          # https://a3t.example/p/myapp/docs/plan
 ```
 
 A machine that reaches the host by another address sets its own value with `--web-url-here`. `--web-url` removes that own value on the machine where you run it.
 
-After a push, `az sync` tells the web host, and the host pulls at once. It does not wait for the host. A page that the host does not find yet gets one sync before the answer. Run `az sync` on a timer on the host as the fallback.
+After a push, `ag sync` tells the web host, and the host pulls at once. It does not wait for the host. A page that the host does not find yet gets one sync before the answer. Run `ag sync` on a timer on the host as the fallback.
 
-A doc page and a sheet page have **Copy agent prompt** (the bot icon) in the top bar. It copies a short prompt for a new agent session. The prompt names the doc or the sheet and tells the agent to run `az sync` and `az brief <path>`. It holds the web path, never the host. When the page cannot reach the clipboard, a dialog shows the text, selected.
+A doc page and a sheet page have **Copy agent prompt** (the bot icon) in the top bar. It copies a short prompt for a new agent session. The prompt names the doc or the sheet and tells the agent to run `ag sync` and `ag brief <path>`. It holds the web path, never the host. When the page cannot reach the clipboard, a dialog shows the text, selected.
 
-In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choose **Comment on UI** (speech bubble with a plus) to select a control and save a note. Choose **View UI comments** (stacked speech bubbles) to read notes or send a review round. An agent can wait for that round with `az review --user ui-feedback`. Selecting words within a document opens its existing text comment tools.
+In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choose **Comment on UI** (speech bubble with a plus) to select a control and save a note. Choose **View UI comments** (stacked speech bubbles) to read notes or send a review round. An agent can wait for that round with `ag review --user ui-feedback`. Selecting words within a document opens its existing text comment tools.

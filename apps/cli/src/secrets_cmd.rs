@@ -1,7 +1,7 @@
-use a3t_core::secrets::crypto::Payload;
-use a3t_core::secrets::store::{self, Layer};
-use a3t_core::secrets::{dotenv, guard, keys, run};
-use a3t_core::{Error, Home, Project, Result, sync};
+use ag_core::secrets::crypto::Payload;
+use ag_core::secrets::store::{self, Layer};
+use ag_core::secrets::{dotenv, guard, keys, run};
+use ag_core::{Error, Home, Project, Result, sync};
 use clap::{Args, Subcommand};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -123,7 +123,7 @@ fn approve_interactive(home: &Home, machine: &str) -> Result<String> {
     let pending = keys::pending_signer(home, machine)?;
     if !std::io::stdin().is_terminal() {
         return Err(Error::new(format!(
-            "remote signer for {machine} has fingerprint {}. Verify it on {machine} (`az key init`), then run `az key approve {machine} --fingerprint {}`",
+            "remote signer for {machine} has fingerprint {}. Verify it on {machine} (`ag key init`), then run `ag key approve {machine} --fingerprint {}`",
             pending.fingerprint, pending.fingerprint
         )));
     }

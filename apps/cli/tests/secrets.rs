@@ -66,7 +66,7 @@ fn a_secret_set_on_one_mac_runs_on_the_other_after_approve_and_rotate() {
     let refused = s.az("east", &s.root, &["sync"]);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("az key approve"),
+        stderr(&refused).contains("ag key approve"),
         "{}",
         stderr(&refused)
     );
@@ -306,7 +306,7 @@ fn the_vault_never_pushes_before_it_fetched() {
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
 
@@ -339,7 +339,7 @@ fn a_vault_with_no_signed_commits_never_pushes_before_it_fetched() {
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     assert_ok(&cmd.output().unwrap());
 
@@ -682,7 +682,7 @@ fn a_nested_run_drops_a_name_deleted_in_its_environment() {
     ));
     let out_file = s.root.join("nested-out");
     let inner = format!("printf %s \"$TOKEN\" > {}", out_file.display());
-    let az = env!("CARGO_BIN_EXE_az");
+    let az = env!("CARGO_BIN_EXE_ag");
     assert_ok(&s.az(
         "east",
         &east,
@@ -862,7 +862,7 @@ fn a_value_that_is_not_utf8_is_refused() {
     let east = s.machine("east");
     let mut child = s
         .command(
-            env!("CARGO_BIN_EXE_az"),
+            env!("CARGO_BIN_EXE_ag"),
             "east",
             &east,
             &["secrets", "set", "TOKEN"],
@@ -961,7 +961,7 @@ fn doctor_reports_a_key_list_that_differs_from_the_vault() {
         drift.contains("differs from the vault")
             && drift.contains("missing API_KEY")
             && drift.contains("extra OTHER")
-            && drift.contains("`az sync`"),
+            && drift.contains("`ag sync`"),
         "{drift}"
     );
 
@@ -1353,7 +1353,7 @@ fn a_retried_push_after_the_first_signer_arrives_verifies_the_next_pull() {
 // repeatable. EAST in the commands is east's clean environment, AZ is az.
 fn race_hook(s: &Sandbox, repo: &Path, marker: &Path, when: &str, commands: &str) -> String {
     let mut env = String::from("env -i PATH=\"$PATH\"");
-    let east = s.command(env!("CARGO_BIN_EXE_az"), "east", repo, &[]);
+    let east = s.command(env!("CARGO_BIN_EXE_ag"), "east", repo, &[]);
     for (key, value) in east.get_envs() {
         if let Some(value) = value {
             env.push_str(&format!(
@@ -1364,7 +1364,7 @@ fn race_hook(s: &Sandbox, repo: &Path, marker: &Path, when: &str, commands: &str
         }
     }
     let commands = commands
-        .replace("AZ", &format!("{env} '{}'", env!("CARGO_BIN_EXE_az")))
+        .replace("AZ", &format!("{env} '{}'", env!("CARGO_BIN_EXE_ag")))
         .replace("EAST", &env);
     format!(
         "#!/bin/sh\nread local_ref sha rest\n[ -f '{marker}' ] || exit 0\n\
@@ -1498,7 +1498,7 @@ fn sync_continues_a_list_conflict_when_git_editor_is_false() {
     git(&east, &["push", "-q", "origin", "HEAD"]);
 
     let out = s
-        .command(env!("CARGO_BIN_EXE_az"), "west", &s.root, &["sync"])
+        .command(env!("CARGO_BIN_EXE_ag"), "west", &s.root, &["sync"])
         .env("GIT_EDITOR", "false")
         .output()
         .unwrap();
@@ -1661,7 +1661,7 @@ fn a_sync_with_nothing_new_runs_few_git_commands_in_each_repo() {
     let s = Sandbox::new();
     let (vault, store) = settled(&s);
     let (bin, log) = logging_git(&s);
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     let out = cmd.output().unwrap();
     assert_ok(&out);
@@ -1742,7 +1742,7 @@ fn a_machine_with_no_signing_key_never_pushes_over_the_first_signer() {
     write(&vault.join("global/ONE/1.age"), "one\n");
     let out = s.az("east", &s.root, &["sync"]);
     assert!(!out.status.success(), "{}", stdout(&out));
-    assert!(stderr(&out).contains("az key init"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("ag key init"), "{}", stderr(&out));
     assert_eq!(s.git(&remote, &["rev-parse", "refs/heads/main"]), signer);
     assert_ok(&s.az("west", &s.root, &["sync"]));
 }
@@ -1822,12 +1822,12 @@ fn a_signing_key_made_during_a_sync_signs_the_commit_before_it_leaves() {
     let script = format!(
         "#!/bin/sh\ncase \" $* \" in *\"/vault \"*\" fetch \"*) if [ -e '{marker}' ]; then rm '{marker}'; '{az}' key init >/dev/null 2>&1; fi;; esac\nexec '{real}' \"$@\"\n",
         marker = marker.display(),
-        az = env!("CARGO_BIN_EXE_az"),
+        az = env!("CARGO_BIN_EXE_ag"),
         real = which("git").unwrap().display(),
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     let out = cmd.output().unwrap();
     assert!(!marker.exists(), "the key was never made");
@@ -1883,7 +1883,7 @@ fn a_keyless_machine_that_deletes_the_signers_commits_nothing() {
     std::fs::remove_dir_all(vault.join("signers")).unwrap();
     let out = s.az("east", &s.root, &["sync"]);
     assert!(!out.status.success(), "{}", stdout(&out));
-    assert!(stderr(&out).contains("az key init"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("ag key init"), "{}", stderr(&out));
     assert_eq!(s.git(&remote, &["rev-parse", "refs/heads/main"]), signer);
     assert_eq!(git(&vault, &["rev-parse", "HEAD"]), signer);
     assert_eq!(
@@ -2003,7 +2003,7 @@ fn a_failed_read_of_the_signer_list_pushes_nothing() {
     );
     write(&bin.join("git"), &script);
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"]);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"]);
     cmd.env("PATH", path_with(&bin));
     let out = cmd.output().unwrap();
     assert_eq!(
@@ -2033,7 +2033,7 @@ fn a_vault_stays_signed_after_its_last_signer_is_removed() {
     let out = s.az("east", &s.root, &["sync"]);
     assert_ok(&s.az("west", &s.root, &["sync"]));
     assert!(!out.status.success(), "{}", stdout(&out));
-    assert!(stderr(&out).contains("az key init"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("ag key init"), "{}", stderr(&out));
     assert_eq!(s.git(&remote, &["rev-parse", "refs/heads/main"]), removed);
     assert_eq!(git(&vault, &["rev-parse", "HEAD"]), removed);
 }
@@ -2103,7 +2103,7 @@ fn run_from_shell(
     let mut args: Vec<&str> = vec!["secrets", "run"];
     args.extend(flags);
     args.extend(["--", "sh", "-c", &script]);
-    let mut cmd = s.command(env!("CARGO_BIN_EXE_az"), "east", repo, &args);
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", repo, &args);
     match caller {
         Some(value) => cmd.env(var, value),
         None => cmd.env_remove(var),
@@ -2209,7 +2209,7 @@ fn keep_existing_lets_a_name_the_caller_set_win_over_every_layer() {
         let mut args = vec!["secrets", "run", "--env", "staging", "--explain"];
         args.extend(flags);
         let out = s
-            .command(env!("CARGO_BIN_EXE_az"), "east", &east, &args)
+            .command(env!("CARGO_BIN_EXE_ag"), "east", &east, &args)
             .env("ALPHA_TOKEN", "shell-token")
             .env("ALPHA_GONE", "shell-gone")
             .env_remove("ALPHA_CERT")
@@ -2424,7 +2424,7 @@ fn import_refuses_a_file_that_would_change_a_value_in_silence() {
     }
 }
 
-// A command under `az secrets run`, with the pid that the command wrote.
+// A command under `ag secrets run`, with the pid that the command wrote.
 struct Wrapped {
     az: std::process::Child,
     command_pid: String,
@@ -2478,7 +2478,7 @@ const WAITS: (&str, &str) = ("", "exec sleep 30");
 const EXITS_7_ON_A_SIGNAL: (&str, &str) =
     ("trap 'exit 7' TERM INT HUP", "while :; do sleep 0.05; done");
 
-// Starts the script under `az secrets run` and returns when the script has
+// Starts the script under `ag secrets run` and returns when the script has
 // written the value of ALPHA_FILE and then its pid.
 fn wrapped(s: &Sandbox, repo: &Path, (first, rest): (&str, &str)) -> (Wrapped, String) {
     let pid_file = s.root.join("command.pid");
@@ -2491,7 +2491,7 @@ fn wrapped(s: &Sandbox, repo: &Path, (first, rest): (&str, &str)) -> (Wrapped, S
     );
     use std::os::unix::process::CommandExt;
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "east",
         repo,
         &["secrets", "run", "--", "sh", "-c", &script],
@@ -2705,7 +2705,7 @@ fn recovery_does_not_wedge_when_vault_or_store_fails() {
     let broken = vault.join("recipients/broken");
     write(&broken, "not-a-valid-age-recipient\n");
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "east",
         &east,
         &["key", "recovery"],
@@ -2726,7 +2726,7 @@ fn recovery_does_not_wedge_when_vault_or_store_fails() {
     // Case 2: recovery storage fails; recipient slot must be cleaned up.
     let bad_path = s.root.join("missing-dir/recovery-key");
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "east",
         &east,
         &["key", "recovery"],
@@ -2741,7 +2741,7 @@ fn recovery_does_not_wedge_when_vault_or_store_fails() {
 
     // Retry with valid vault and valid recovery target now succeeds cleanly.
     let mut cmd = s.command(
-        env!("CARGO_BIN_EXE_az"),
+        env!("CARGO_BIN_EXE_ag"),
         "east",
         &east,
         &["key", "recovery"],
@@ -2779,7 +2779,7 @@ fn key_init_moves_a_key_file_into_the_keychain() {
 
     let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
     assert!(doctor.contains("machine key: a file at"), "{doctor}");
-    assert!(doctor.contains("Run `az key init` to move it"), "{doctor}");
+    assert!(doctor.contains("Run `ag key init` to move it"), "{doctor}");
 
     let out = s.az("east", &s.root, &["key", "init"]);
     assert_ok(&out);
@@ -2878,7 +2878,7 @@ fn key_init_removes_a_file_that_repeats_the_keychain_key() {
 fn without_a_keychain_the_machine_key_stays_a_file() {
     let s = Sandbox::new();
     s.setup("east");
-    let bin = env!("CARGO_BIN_EXE_az");
+    let bin = env!("CARGO_BIN_EXE_ag");
     let no_keychain = |args: &[&str]| {
         let mut cmd = s.command(bin, "east", &s.root, args);
         cmd.env_remove("A3T_IDENTITY_KEYCHAIN_FILE");

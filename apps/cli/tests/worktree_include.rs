@@ -173,7 +173,7 @@ fn doctor_names_the_state_of_the_worktree_include_link() {
     assert_eq!(
         doctor_line(&s, &repo).as_deref(),
         Some(
-            "worktree include: the store holds worktreeinclude, but ./.worktreeinclude is missing. Run `az init`"
+            "worktree include: the store holds worktreeinclude, but ./.worktreeinclude is missing. Run `ag init`"
         )
     );
 

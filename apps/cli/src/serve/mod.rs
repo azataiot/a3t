@@ -7,7 +7,7 @@ mod search;
 mod sync;
 
 use crate::view::{Crumb, Layout};
-use a3t_core::{ErrorKind, Home};
+use ag_core::{ErrorKind, Home};
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
@@ -25,9 +25,9 @@ pub(crate) fn serve(
     allow_hosts: &[String],
     pages_host: Option<&str>,
     token: Option<&str>,
-) -> a3t_core::Result<()> {
+) -> ag_core::Result<()> {
     let access = Arc::new(token.map(access::Access::new).transpose()?);
-    let owner = a3t_core::user_settings::UserSettings::load()?
+    let owner = ag_core::user_settings::UserSettings::load()?
         .owner()
         .to_string();
     let pages_host = pages_host
@@ -36,7 +36,7 @@ pub(crate) fn serve(
     if let Some(ref ph) = pages_host
         && (ph.contains("://") || ph.contains(['/', '?', '#', ' ', '@']))
     {
-        return Err(a3t_core::Error::invalid(format!(
+        return Err(ag_core::Error::invalid(format!(
             "--pages-host {ph:?} must be a host name (with optional port) and no scheme or path"
         )));
     }
@@ -49,7 +49,7 @@ pub(crate) fn serve(
         if let Some(ref ph) = pages_host
             && hosts.iter().any(|h| h.eq_ignore_ascii_case(ph))
         {
-            return Err(a3t_core::Error::new(format!(
+            return Err(ag_core::Error::new(format!(
                 "--pages-host {ph:?} must differ from --listen and --allow-host so pages run on their own origin"
             )));
         }
@@ -129,7 +129,7 @@ struct App {
     owner: String,
     sync: Arc<sync::SyncWorker>,
     times_cache: Mutex<TimesCache>,
-    link_cache: Mutex<a3t_core::docs::MarkdownLinkCache>,
+    link_cache: Mutex<ag_core::docs::MarkdownLinkCache>,
 }
 
 impl App {
@@ -137,7 +137,7 @@ impl App {
         fail(status, &shown(&self.home, message))
     }
 
-    fn fail_error(&self, e: &a3t_core::Error) -> Response {
+    fn fail_error(&self, e: &ag_core::Error) -> Response {
         let status = match e.kind() {
             ErrorKind::NotFound => StatusCode::NOT_FOUND,
             ErrorKind::Conflict => StatusCode::CONFLICT,
@@ -150,7 +150,7 @@ impl App {
     // Caches full-history commit times by the store HEAD commit id so repeated
     // page loads skip `git log`.
     fn commit_times(&self, unread: &mut Vec<String>) -> Arc<HashMap<String, i64>> {
-        let history_error = |e: a3t_core::Error, unread: &mut Vec<String>| {
+        let history_error = |e: ag_core::Error, unread: &mut Vec<String>| {
             eprintln!("a3t: cannot read the store history: {e}");
             unread.push(
                 "the change times, since git could not read the store history (the server log has the error), so the order may be wrong"
@@ -158,7 +158,7 @@ impl App {
             );
             Arc::new(HashMap::new())
         };
-        let head = match a3t_core::git::head_id(&self.home.root) {
+        let head = match ag_core::git::head_id(&self.home.root) {
             Ok(head) => head,
             Err(e) => return history_error(e, unread),
         };
@@ -168,7 +168,7 @@ impl App {
         {
             return cached.clone();
         }
-        match a3t_core::docs::commit_times(&self.home) {
+        match ag_core::docs::commit_times(&self.home) {
             Ok(times) => {
                 let arc = Arc::new(times);
                 if let Ok(mut guard) = self.times_cache.lock() {
@@ -192,18 +192,18 @@ where
         .unwrap_or_else(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
 }
 
-pub(super) fn stream_file(path: &std::path::Path) -> a3t_core::Result<(u64, axum::body::Body)> {
+pub(super) fn stream_file(path: &std::path::Path) -> ag_core::Result<(u64, axum::body::Body)> {
     const CHUNK: usize = 64 * 1024;
-    let file = std::fs::File::open(path).map_err(|e| a3t_core::Error::io(path, e))?;
-    let meta = file.metadata().map_err(|e| a3t_core::Error::io(path, e))?;
+    let file = std::fs::File::open(path).map_err(|e| ag_core::Error::io(path, e))?;
+    let meta = file.metadata().map_err(|e| ag_core::Error::io(path, e))?;
     if meta.is_dir() {
-        return Err(a3t_core::Error::io(
+        return Err(ag_core::Error::io(
             path,
             std::io::Error::from(std::io::ErrorKind::IsADirectory),
         ));
     }
     if !meta.is_file() {
-        return Err(a3t_core::Error::invalid(format!(
+        return Err(ag_core::Error::invalid(format!(
             "{} is not a regular file",
             path.display()
         )));

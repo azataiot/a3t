@@ -1,5 +1,5 @@
 use super::{App, Shared, same_origin};
-use a3t_core::Home;
+use ag_core::Home;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -74,7 +74,7 @@ impl SyncWorker {
         if !self.failed.load(Ordering::Relaxed) {
             return false;
         }
-        if a3t_core::sync::unsent(home).is_ok_and(|unsent| !unsent) {
+        if ag_core::sync::unsent(home).is_ok_and(|unsent| !unsent) {
             self.failed.store(false, Ordering::Relaxed);
             return false;
         }
@@ -235,7 +235,7 @@ pub(super) async fn again_after_a_miss(
     }
 }
 
-// `az sync` on another machine sends this after a push, and does not wait.
+// `ag sync` on another machine sends this after a push, and does not wait.
 // A request from a page of another site carries that site's Origin.
 pub(super) async fn sync_signal(State(app): Shared, headers: HeaderMap) -> Response {
     if headers.contains_key("origin") && !same_origin(&headers, &app.listen) {

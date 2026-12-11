@@ -1,6 +1,6 @@
 use super::{Shared, blocking, home_crumb, render, same_origin, shown};
 use crate::view::{Crumb, Layout};
-use a3t_core::{ErrorKind, comments, ui_feedback};
+use ag_core::{ErrorKind, comments, ui_feedback};
 use askama::Template;
 use axum::Json;
 use axum::extract::{Form, Path, State};

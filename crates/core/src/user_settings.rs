@@ -173,7 +173,7 @@ impl UserSettings {
                 second_copy: hub.second_copy,
             }),
             _ => Err(Error::new(format!(
-                "the hub is not set up in {}. Run `az setup --hub-endpoint <url> --hub-namespace <name> --hub-token <secret name>`",
+                "the hub is not set up in {}. Run `ag setup --hub-endpoint <url> --hub-namespace <name> --hub-token <secret name>`",
                 file()?.display()
             ))),
         }

@@ -43,12 +43,12 @@ const PUSH_ATTEMPTS: usize = 3;
 // make a conflict in a plain rebase, and that conflict stops the sync of the
 // whole store. A union merge keeps the lines of both sides instead. The rule
 // lives in the clone's own info/attributes, so it is never a tracked file that
-// two versions of az could write differently, and it covers the replay
+// two versions of ag could write differently, and it covers the replay
 // worktree too. Docs, rules and skills keep the plain merge: a conflict there
 // still stops the sync and names the file.
 //
 // The store's .gitignore is a list that sync adds missing lines to, at the
-// end. Two machines on different versions of az add different lines there,
+// end. Two machines on different versions of ag add different lines there,
 // which is the same conflict, so it takes the union merge too.
 pub const MERGE_ATTRIBUTES: [&str; 3] = [
     "/.gitignore merge=union",
@@ -62,7 +62,7 @@ pub fn sync(home: &Home) -> Result<Vec<String>> {
 
 // A session hook syncs for the project that the session works in. The edits
 // of other projects stay on this machine for their own sessions or a plain
-// `az sync`, so the half-written files of one project never leave with the
+// `ag sync`, so the half-written files of one project never leave with the
 // work of another, and they never meet a conflict in its sync.
 pub fn sync_project(home: &Home, project: &str) -> Result<Vec<String>> {
     sync_scoped(home, Some(project))
@@ -196,7 +196,7 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
         if !vault.join(".git").exists() {
             report.extend(told(store()?));
             return Err(Error::new(format!(
-                "vault: configured but missing at {}. Run `az setup` again",
+                "vault: configured but missing at {}. Run `ag setup` again",
                 vault.display()
             )));
         }
@@ -242,7 +242,7 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
             }
             if passes == PUSH_ATTEMPTS {
                 return Err(Error::new(format!(
-                    "secret names: the key list of {} still differs from the vault after {PUSH_ATTEMPTS} syncs. Run `az sync` again",
+                    "secret names: the key list of {} still differs from the vault after {PUSH_ATTEMPTS} syncs. Run `ag sync` again",
                     changed.join(", ")
                 )));
             }
@@ -259,17 +259,17 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     Ok(report)
 }
 
-// `az secrets set`, `delete`, `use` and `import` send the secrets that they
+// `ag secrets set`, `delete`, `use` and `import` send the secrets that they
 // changed at once, so another machine's next sync has them. Every other
 // change in the vault waits for a full sync. A send that fails undoes
-// nothing: the change stays on this machine, and the next `az sync` sends it.
+// nothing: the change stays on this machine, and the next `ag sync` sends it.
 // `paths` are folders or files inside the vault. Other secrets that changed
-// on this machine stay for the next `az sync`.
+// on this machine stay for the next `ag sync`.
 pub fn send_secrets(home: &Home, paths: &[PathBuf]) -> Vec<String> {
     match try_send_secrets(home, paths) {
         Ok(lines) => lines,
         Err(e) => vec![format!(
-            "vault: not sent yet, so the change stays on this machine until the next `az sync`: {e}"
+            "vault: not sent yet, so the change stays on this machine until the next `ag sync`: {e}"
         )],
     }
 }
@@ -355,9 +355,9 @@ fn try_send_secrets(home: &Home, paths: &[PathBuf]) -> Result<Vec<String>> {
 pub fn plan(home: &Home, current: Option<&str>) -> Result<Vec<String>> {
     let mut lines = vec![match current {
         Some(project) => format!(
-            "this folder: project {project}. `az sync --here` takes it and the shared folders"
+            "this folder: project {project}. `ag sync --here` takes it and the shared folders"
         ),
-        None => "this folder: no project. `az sync` takes every project".to_string(),
+        None => "this folder: no project. `ag sync` takes every project".to_string(),
     }];
     if !home.root.join(".git").exists() {
         lines.push(format!("store: {} is not a git clone", home.root.display()));
@@ -486,7 +486,7 @@ fn refuse_unsent_of_other_projects(root: &Path, project: &str) -> Result<()> {
         return Ok(());
     }
     Err(Error::new(format!(
-        "store: this machine holds commits not sent yet that change other projects ({}), so this project's sync sends nothing. Run `az sync` to send them all",
+        "store: this machine holds commits not sent yet that change other projects ({}), so this project's sync sends nothing. Run `ag sync` to send them all",
         others.join(", ")
     )))
 }

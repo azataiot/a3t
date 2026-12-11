@@ -4,42 +4,43 @@
 
 | Command | What it does |
 |---|---|
-| `az setup` | Clone the store and the vault, and write the settings of this machine |
-| `az init` | Link this repo to its project folder as `./a3t` |
-| `az sync` | Commit a3t’s own changes, pull with rebase and push, for the store and the vault |
-| `az sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine. When the remote changed one of those files too, the two edits are merged in the file, and a file left with conflict markers is held back until they are gone |
-| `az sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
-| `az doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
-| `az path [--user]` | Print the folder of this project, or the folder for docs that span projects |
-| `az config get <key>` | Print a `[workflow]` value from `az.toml`, with its default |
-| `az config check [--file PATH]`, `az config schema` | Validate project settings or print the bundled schema |
-| `az url <doc>` | Print the web address of a doc |
-| `az search <words>` | Search the docs of all projects and of the user scope |
-| `az comments <doc>` | Read the comments on a doc, or answer one with `reply` |
-| `az review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
-| `az brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
-| `az docs check`, `az docs fold` | Validate the typed questions of a doc, or make flat docs into folders |
-| `az sheets set`, `list`, `get` | Write, list and print tables with tabs |
-| `az pages add`, `list` | Add and list HTML pages |
-| `az data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
-| `az memory link`, `list`, `show`, `restore` | Agent memory in the store |
-| `az skills list`, `link`, `install` | Skills of the store and of this project |
-| `az rules install` | Link the global rules file for each agent |
-| `az hooks install` | Write the a3t hook entries into the settings of an agent |
-| `az key init`, `recovery`, `approve` | The keys of this machine |
-| `az secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
-| `az serve` | Serve the store as web pages |
-| `az update` | Install the latest release, or the release of a tag |
-| `az hook session-start`, `az hook stop`, `az guard` | The commands that the agent hooks call |
+| `ag setup` | Clone the store and the vault, and write the settings of this machine |
+| `ag init` | Link this repo to its project folder as `./a3t` |
+| `ag sync` | Commit ag’s own changes, pull with rebase and push, for the store and the vault |
+| `ag sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine. When the remote changed one of those files too, the two edits are merged in the file, and a file left with conflict markers is held back until they are gone |
+| `ag sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
+| `ag doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
+| `ag path [--user]` | Print the folder of this project, or the folder for docs that span projects |
+| `ag config get <key>` | Print a `[workflow]` value from `ag.toml`, with its default |
+| `ag config check [--file PATH]`, `ag config schema` | Validate project settings or print the bundled schema |
+| `ag url <doc>` | Print the web address of a doc |
+| `ag search <words>` | Search the docs of all projects and of the user scope |
+| `ag comments <doc>` | Read the comments on a doc, or answer one with `reply` |
+| `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
+| `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
+| `ag docs check`, `ag docs fold` | Validate the typed questions of a doc, or make flat docs into folders |
+| `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
+| `ag pages add`, `list` | Add and list HTML pages |
+| `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
+| `ag memory link`, `list`, `show`, `restore` | Agent memory in the store |
+| `ag skills list`, `link`, `install` | Skills of the store and of this project |
+| `ag rules install` | Link the global rules file for each agent |
+| `ag hooks install` | Write the ag hook entries into the settings of an agent |
+| `ag key init`, `recovery`, `approve` | The keys of this machine |
+| `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
+| `ag serve` | Serve the store as web pages |
+| `ag update` | Install the latest release, or the release of a tag |
+| `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
+| `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. The hooks call them under the former name, `az` |
 
 Each command prints its flags with `--help`.
 
 ## Agent hooks
 
-The agent hooks do the work at each session of Claude Code and Codex. You do not run `az init` and `az sync` by hand there:
+The agent hooks do the work at each session of Claude Code and Codex. You do not run `ag init` and `ag sync` by hand there:
 
 ```bash
-az hooks install --all   # or one of: claude, codex, agy, grok
+ag hooks install --all   # or one of: claude, codex, agy, grok
 ```
 
 The installer writes up to three hooks:
@@ -48,13 +49,13 @@ The installer writes up to three hooks:
 - **Stop**: syncs, at most one time in five minutes.
 - **Guard**: refuses a tool call that names a key or a decrypted secret.
 
-The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `az sync` takes every project.
+The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `ag sync` takes every project.
 
-Session start and stop do nothing in a repo whose `az.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. A hook never fails a session: each problem becomes one line for the agent.
+Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. A hook never fails a session: each problem becomes one line for the agent.
 
-Antigravity and Grok get only the guard. On a machine with only those agents, run `az sync` and `az skills install --all` by hand.
+Antigravity and Grok get only the guard. On a machine with only those agents, run `ag sync` and `ag skills install --all` by hand.
 
-The installer adds its own entries to the settings of each agent and leaves every other entry alone. This table shows what a3t does for each agent:
+The installer adds its own entries to the settings of each agent and leaves every other entry alone. This table shows what ag does for each agent:
 
 | Agent | Name | Hooks file | Hooks | Global rules link | Skills folder |
 |---|---|---|---|---|---|
@@ -63,19 +64,19 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
 
-When `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude` or `~/.codex`, as the agent does. `az memory` and the skills folders still use the default folders.
+When `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude` or `~/.codex`, as the agent does. `ag memory` and the skills folders still use the default folders.
 
 Two flags add more to the same run:
 
 ```bash
-az hooks install --all --permissions --rules
+ag hooks install --all --permissions --rules
 ```
 
-- **`--permissions`**: lets Claude and Codex use the store and run `az` with no prompt. `az secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
+- **`--permissions`**: lets Claude and Codex use the store and run `ag` with no prompt. `ag secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
 
-  `az secrets run` and `az key` do not prompt. An agent with these rules can run any program with your secrets, and can approve the key of a machine.
-- **`--rules`**: links the global rules file, as `az rules install` does.
+  `ag secrets run` and `ag key` do not prompt. An agent with these rules can run any program with your secrets, and can approve the key of a machine.
+- **`--rules`**: links the global rules file, as `ag rules install` does.
 
-`az doctor` names each agent with missing permission rules.
+`ag doctor` names each agent with missing permission rules.
 
-Codex skips a new or changed hook until you trust it. After an install, run `/hooks` in Codex and trust the a3t hooks. `az doctor` names each a3t hook that Codex does not trust yet.
+Codex skips a new or changed hook until you trust it. After an install, run `/hooks` in Codex and trust the ag hooks. `ag doctor` names each ag hook that Codex does not trust yet.

@@ -73,7 +73,7 @@ pub fn queue(home: &Home) -> Result<Option<Doc>> {
     }
     let entries = docs::entry_names(&dir)?;
     // A flat doc or comment log of that name is left from before every doc
-    // was a folder. `az docs fold` moves it into the folder.
+    // was a folder. `ag docs fold` moves it into the folder.
     let flat = ["ui-feedback.md", "ui-feedback.comments"];
     for name in std::iter::once(NAME).chain(flat) {
         docs::case_twin(name, entries.iter().map(String::as_str))?;

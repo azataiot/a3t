@@ -15,8 +15,16 @@ const API_LIMIT: u64 = 8 << 20;
 const CHECKSUMS_LIMIT: u64 = 1 << 20;
 const ARCHIVE_LIMIT: u64 = 512 << 20;
 
+// The command's name. Releases before the rename hold only `az`.
+pub const NAME: &str = "ag";
+pub const LEGACY_NAME: &str = "az";
+
 // `with_gh` downloads with `gh`, which also reads a private release repo.
-// Without it, az reads the public release API and downloads over HTTPS.
+// Without it, ag reads the public release API and downloads over HTTPS.
+//
+// A release holds `ag-<target>.tar.gz` with `ag` and `az` in it, and the
+// same archive as `az-<target>.tar.gz`, which an older `az update` asks for.
+// A release from before the rename holds only `az-<target>.tar.gz`.
 pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<String>> {
     let source = source()?;
     let target = target()?;
@@ -29,46 +37,34 @@ pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<Strin
     let current = parse_version(CURRENT)?;
     if check {
         let temp = std::env::temp_dir();
-        let scratch = Scratch::create(&temp, "az").map_err(|e| Error::io(&temp, e))?;
+        let scratch = Scratch::create(&temp, NAME).map_err(|e| Error::io(&temp, e))?;
         let (version, ..) = fetch_checksums(&via, &source, tag, wanted, &scratch.0)?;
         return Ok(vec![format!(
-            "az {CURRENT} is installed, the latest release is {version}"
+            "{NAME} {CURRENT} is installed, the latest release is {version}"
         )]);
     }
     let real = std::env::current_exe()?
         .canonicalize()
-        .map_err(|e| Error::new(format!("cannot find this az: {e}")))?;
+        .map_err(|e| Error::new(format!("cannot find this {NAME}: {e}")))?;
     let started = identity(&real)?;
     let scratch = Scratch::beside(&real)?;
     let (version, parsed, sums, assets) = fetch_checksums(&via, &source, tag, wanted, &scratch.0)?;
     match tag {
         None if parsed <= current => {
-            return Ok(vec![format!("az {CURRENT} is the latest release")]);
+            let mut lines = vec![format!("{NAME} {CURRENT} is the latest release")];
+            lines.extend(sibling_hint(&real));
+            return Ok(lines);
         }
         Some(_) if parsed == current => {
-            return Ok(vec![format!("az {CURRENT} is already installed")]);
+            return Ok(vec![format!("{NAME} {CURRENT} is already installed")]);
         }
         _ => {}
     }
 
-    let archive = format!("az-{target}.tar.gz");
     let release = format!("v{version}");
-    let missing = format!("release {release} has no {archive}");
-    let bytes = match &via {
-        Via::Gh => {
-            download(&source, Some(&release), &archive, &scratch.0, missing)?;
-            let path = scratch.0.join(&archive);
-            std::fs::read(&path).map_err(|e| Error::io(&path, e))?
-        }
-        Via::Https(https) => {
-            let url = assets
-                .iter()
-                .find(|a| a.name == archive)
-                .map(|a| a.url.as_str())
-                .ok_or_else(|| Error::not_found(missing))?;
-            https.download(url, &archive, ARCHIVE_LIMIT)?
-        }
-    };
+    let (member, archive, bytes) =
+        fetch_archive(&via, &source, &release, target, &assets, &scratch.0)?;
+    let unchanged = format!("{NAME} is unchanged");
     let expected = sums
         .lines()
         .find_map(|line| {
@@ -78,44 +74,46 @@ pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<Strin
         })
         .ok_or_else(|| {
             Error::new(format!(
-                "the checksum file of {release} has no line for {archive}: az is unchanged"
+                "the checksum file of {release} has no line for {archive}: {unchanged}"
             ))
         })?;
     if hex(&Sha256::digest(&bytes)) != expected {
         return Err(Error::new(format!(
-            "{archive} does not match its checksum: az is unchanged"
+            "{archive} does not match its checksum: {unchanged}"
         )));
     }
 
-    let fresh = unpack(&bytes, &scratch.0, &archive)?;
+    let fresh = unpack(&bytes, &scratch.0, &archive, member)?;
     let installed = std::fs::metadata(&real).map_err(|e| Error::io(&real, e))?;
     std::fs::set_permissions(
         &fresh,
         std::fs::Permissions::from_mode(installed.permissions().mode() & 0o777),
     )
     .map_err(|e| Error::io(&fresh, e))?;
-    let want = format!("az {version}");
+    // A binary names itself after the file it runs from, and a release from
+    // before the rename always says az.
+    let want = format!("{member} {version}");
     let out = Command::new(&fresh)
         .arg("--version")
         .output()
-        .map_err(|e| Error::new(format!("the new az does not start: {e}: az is unchanged")))?;
+        .map_err(|e| Error::new(format!("the new {member} does not start: {e}: {unchanged}")))?;
     if !out.status.success() {
         return Err(Error::new(format!(
-            "the new az does not start: {}: az is unchanged",
+            "the new {member} does not start: {}: {unchanged}",
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
     let printed = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if printed != want {
         return Err(Error::new(format!(
-            "the new az printed {printed}, not {want}: az is unchanged"
+            "the new {member} printed {printed}, not {want}: {unchanged}"
         )));
     }
 
     let name = real
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "az".to_string());
+        .unwrap_or_else(|| NAME.to_string());
     let previous = real.with_file_name(format!("{name}.previous"));
     let lock_path = real.with_file_name(format!(".{name}.update.lock"));
     let lock = std::fs::OpenOptions::new()
@@ -128,7 +126,7 @@ pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<Strin
     lock.lock().map_err(|e| Error::io(&lock_path, e))?;
     if identity(&real)? != started {
         return Err(Error::new(format!(
-            "another update replaced {} while this one ran: run az --version to see the installed version",
+            "another update replaced {} while this one ran: run {NAME} --version to see the installed version",
             real.display()
         )));
     }
@@ -139,14 +137,127 @@ pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<Strin
         .and_then(|f| f.sync_all())
         .map_err(|e| Error::io(&fresh, e))?;
     std::fs::rename(&fresh, &real).map_err(|e| Error::io(&real, e))?;
-    Ok(vec![
-        format!(
-            "updated az {CURRENT} -> {version} in {} (previous kept as {name}.previous)",
-            real.display()
+    let mut lines = vec![format!(
+        "updated {NAME} {CURRENT} -> {version} in {} (previous kept as {name}.previous)",
+        real.display()
+    )];
+    lines.extend(refresh_sibling(&real, &scratch.0));
+    lines.extend(sibling_hint(&real));
+    lines.push(next_steps(parsed >= current).to_string());
+    lines.push(format!("restart {NAME} serve if it runs from this binary"));
+    Ok(lines)
+}
+
+// The other name of the command, beside the file that runs.
+fn other_name(real: &Path) -> Option<&'static str> {
+    match real.file_name()?.to_str()? {
+        NAME => Some(LEGACY_NAME),
+        LEGACY_NAME => Some(NAME),
+        _ => None,
+    }
+}
+
+// A copy of the command under its other name, unpacked from an archive,
+// would keep the old version after this update. It becomes a link to the
+// file that was just updated. A link, or a file that is no copy of this
+// command, stays as it is.
+fn refresh_sibling(real: &Path, scratch: &Path) -> Option<String> {
+    let other = other_name(real)?;
+    let sibling = real.with_file_name(other);
+    let meta = std::fs::symlink_metadata(&sibling).ok()?;
+    if !meta.is_file() || identity(&sibling).ok()? == identity(real).ok()? {
+        return None;
+    }
+    let out = Command::new(&sibling).arg("--version").output().ok()?;
+    let printed = String::from_utf8_lossy(&out.stdout);
+    let version = printed
+        .trim()
+        .strip_prefix(NAME)
+        .or_else(|| printed.trim().strip_prefix(LEGACY_NAME))?
+        .strip_prefix(' ')?;
+    if !out.status.success() || parse_version(version).is_err() {
+        return None;
+    }
+    let target = real.file_name()?;
+    let staged = scratch.join("sibling");
+    let linked = std::os::unix::fs::symlink(target, &staged)
+        .and_then(|()| std::fs::rename(&staged, &sibling));
+    Some(match linked {
+        Ok(()) => format!(
+            "{} now links to {}",
+            sibling.display(),
+            target.to_string_lossy()
         ),
-        next_steps(parsed >= current).to_string(),
-        "restart az serve if it runs from this binary".to_string(),
-    ])
+        Err(e) => format!(
+            "{} keeps version {version}: cannot link it to {}: {e}",
+            sibling.display(),
+            target.to_string_lossy()
+        ),
+    })
+}
+
+// An install from before the rename has only `az`.
+fn sibling_hint(real: &Path) -> Option<String> {
+    let folder = real.parent()?;
+    let ag = folder.join(NAME);
+    (std::fs::symlink_metadata(&ag).is_err()
+        && std::fs::symlink_metadata(real.with_file_name(LEGACY_NAME)).is_ok())
+    .then(|| {
+        format!(
+            "no {NAME} beside {}: run {LEGACY_NAME} migrate to add it",
+            real.display()
+        )
+    })
+}
+
+// The archive of `target` in `release`: the ag archive, or for a release
+// from before the rename the az archive. Returns the binary to take from it,
+// the archive name and its bytes.
+fn fetch_archive(
+    via: &Via,
+    source: &str,
+    release: &str,
+    target: &str,
+    assets: &[Asset],
+    dir: &Path,
+) -> Result<(&'static str, String, Vec<u8>)> {
+    let names = [NAME, LEGACY_NAME].map(|member| (member, format!("{member}-{target}.tar.gz")));
+    let missing = format!("release {release} has no {} or {}", names[0].1, names[1].1);
+    match via {
+        Via::Gh => {
+            for (member, archive) in &names {
+                let none = format!("release {release} has no {archive}");
+                match download(source, Some(release), archive, dir, none.clone()) {
+                    Ok(()) => {
+                        let path = dir.join(archive);
+                        let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+                        return Ok((member, archive.clone(), bytes));
+                    }
+                    // Only a release without this archive moves on; a
+                    // missing gh is its own error.
+                    Err(e)
+                        if matches!(e.kind(), crate::ErrorKind::NotFound)
+                            && e.to_string().contains(&none) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(Error::not_found(missing))
+        }
+        Via::Https(https) => {
+            let (member, archive, url) = names
+                .iter()
+                .find_map(|(member, archive)| {
+                    let asset = assets.iter().find(|a| &a.name == archive)?;
+                    Some((*member, archive.clone(), asset.url.as_str()))
+                })
+                .ok_or_else(|| Error::not_found(missing))?;
+            let bytes = https.download(url, &archive, ARCHIVE_LIMIT)?;
+            Ok((member, archive, bytes))
+        }
+    }
 }
 
 // The rules link is its own step: it stops on a store with no global
@@ -154,9 +265,9 @@ pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<Strin
 // newer flags, so its advice names none.
 fn next_steps(newer: bool) -> &'static str {
     if newer {
-        "next: az hooks install --all --permissions, az rules install --all, az skills install --all, then az doctor"
+        "next: ag hooks install --all --permissions, ag rules install --all, ag skills install --all, then ag doctor"
     } else {
-        "next: az hooks install --all, az rules install --all, az skills install --all, then az doctor"
+        "next: ag hooks install --all, ag rules install --all, ag skills install --all, then ag doctor"
     }
 }
 
@@ -183,10 +294,10 @@ fn source_from(
         .ok_or_else(|| {
             if allow_runtime {
                 Error::new(
-                    "this az is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
+                    "this ag is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
                 )
             } else {
-                Error::new("this az is a source build: run just update in the checkout")
+                Error::new("this ag is a source build: run just update in the checkout")
             }
         })?;
     let parts: Vec<&str> = repo.split('/').collect();
@@ -277,12 +388,12 @@ impl Scratch {
         let name = real
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "az".to_string());
+            .unwrap_or_else(|| NAME.to_string());
         match Scratch::create(dir, &name) {
             Ok(scratch) => Ok(scratch),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 Err(Error::permission(format!(
-                    "cannot write {}: run az update as the owner of {}",
+                    "cannot write {}: run {NAME} update as the owner of {}",
                     dir.display(),
                     real.display()
                 )))
@@ -366,7 +477,7 @@ impl Https {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(30)))
             .timeout_global(Some(Duration::from_secs(600)))
-            .user_agent(format!("a3t/{CURRENT}"))
+            .user_agent(format!("{NAME}/{CURRENT}"))
             .build()
             .new_agent();
         let api = format!("{api}/repos/{source}/releases");
@@ -393,14 +504,14 @@ impl Https {
                     None => format!("{source} has no release"),
                 };
                 return Err(Error::not_found(format!(
-                    "{what}: for a private release repo, run az update --gh"
+                    "{what}: for a private release repo, run {NAME} update --gh"
                 )));
             }
             status @ (403 | 429) => {
                 return Err(refused(
                     "the release lookup",
                     status,
-                    ": try again later, or run az update --gh",
+                    &format!(": try again later, or run {NAME} update --gh"),
                 ));
             }
             status => {
@@ -553,13 +664,13 @@ fn checksums(dir: &Path) -> Result<(String, String)> {
     }
 }
 
-fn unpack(archive: &[u8], scratch: &Path, name: &str) -> Result<PathBuf> {
+fn unpack(archive: &[u8], scratch: &Path, name: &str, member: &str) -> Result<PathBuf> {
     let into = scratch.join("unpacked");
     std::fs::create_dir(&into).map_err(|e| Error::io(&into, e))?;
     let mut child = Command::new("tar")
         .args(["-xzf", "-", "-C"])
         .arg(&into)
-        .arg("az")
+        .arg(member)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -574,14 +685,14 @@ fn unpack(archive: &[u8], scratch: &Path, name: &str) -> Result<PathBuf> {
         .map_err(|e| Error::new(format!("cannot run tar: {e}")))?;
     if !out.status.success() {
         return Err(Error::new(format!(
-            "cannot unpack {name}: {}: az is unchanged",
+            "cannot unpack {name}: {}: {NAME} is unchanged",
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    let fresh = into.join("az");
+    let fresh = into.join(member);
     if !std::fs::symlink_metadata(&fresh).is_ok_and(|m| m.is_file()) {
         return Err(Error::new(format!(
-            "{name} holds no az file: az is unchanged"
+            "{name} holds no {member} file: {NAME} is unchanged"
         )));
     }
     Ok(fresh)

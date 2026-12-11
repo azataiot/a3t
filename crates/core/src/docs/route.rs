@@ -96,7 +96,7 @@ impl Route {
 pub fn url(home: &Home, scope: Scope, name: &str) -> Result<String> {
     let base = home.web_url()?.ok_or_else(|| {
         Error::new(format!(
-            "{} has no web_url: run `az setup --web-url <address>`",
+            "{} has no web_url: run `ag setup --web-url <address>`",
             home.config_file().display()
         ))
     })?;

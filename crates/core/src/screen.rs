@@ -33,7 +33,7 @@ pub fn is_text(bytes: &[u8]) -> bool {
 }
 
 // The largest file a doc folder may hold. A larger file is data, for
-// `az data push`.
+// `ag data push`.
 pub const SIZE_LIMIT: u64 = 2_500_000;
 
 pub const HELD_PREFIX: &str = "held back ";
@@ -74,7 +74,7 @@ const DOC_PATHS: [&str; 2] = [":(glob)projects/*/docs/**", ":(glob)user/docs/**"
 // The files under the docs folders that a sync would stage: new ones and
 // changed ones, minus what the store ignores. A file over the size limit,
 // or a text file with credential-shaped text, stays out of git, and only
-// that file. A kept copy of a dataset, and a folder that `az data pull`
+// that file. A kept copy of a dataset, and a folder that `ag data pull`
 // made, stay out with no line.
 pub fn held_back(home: &Home) -> Result<Vec<Held>> {
     if !home.root.join(".git").exists() {
@@ -118,7 +118,7 @@ pub fn held_back(home: &Home) -> Result<Vec<Held>> {
         }
         if meta.len() > SIZE_LIMIT {
             held.push(hold(format!(
-                "{} bytes, over the limit of {SIZE_LIMIT}. Push it with `az data push <name> <file>`, then name the dataset in the `data:` field of the doc",
+                "{} bytes, over the limit of {SIZE_LIMIT}. Push it with `ag data push <name> <file>`, then name the dataset in the `data:` field of the doc",
                 meta.len()
             )));
             continue;
