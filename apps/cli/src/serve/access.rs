@@ -145,6 +145,63 @@ fn refused() -> Response {
     response
 }
 
+// A named host is reached only through the TLS proxy, so its cookie can be
+// Secure and SameSite=None, and sandboxed pages send it too. A browser drops
+// a Secure cookie that a plain http page sets, so the listen address, an IP
+// address, `localhost` and a request that the proxy marks as http get a
+// plain cookie instead, and leave SameSite to the browser.
+fn secure_host(host: &str, listen: &str, headers: &HeaderMap) -> bool {
+    if host.eq_ignore_ascii_case(listen) {
+        return false;
+    }
+    let forwarded_http = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("http"));
+    if forwarded_http {
+        return false;
+    }
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    };
+    let name = name.trim_end_matches('.');
+    !(name.is_empty()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.to_ascii_lowercase().ends_with(".localhost")
+        || name.parse::<std::net::IpAddr>().is_ok())
+}
+
+fn logged_in(access: &Access, target: &str, secure: bool) -> Response {
+    let extra = if secure {
+        "; Secure; SameSite=None"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{COOKIE}={}; Path=/; HttpOnly; Max-Age={COOKIE_MAX_AGE}{extra}",
+        access.cookie
+    );
+    see_other(target, Some(&cookie))
+}
+
+fn see_other(target: &str, cookie: Option<&str>) -> Response {
+    let Ok(location) = HeaderValue::from_str(target) else {
+        return refused();
+    };
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::LOCATION, location);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(cookie) = cookie {
+        let Ok(cookie) = HeaderValue::from_str(cookie) else {
+            return refused();
+        };
+        headers.insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
 pub(super) async fn require(
     access: Arc<Option<Access>>,
     listen: Arc<String>,
@@ -158,36 +215,19 @@ pub(super) async fn require(
         .then(|| login_link(req.uri()))
         .flatten();
     if let Some((token, target)) = login {
-        if !access.token_matches(&token) {
-            return refused();
-        }
-        // A named host is reached only through the TLS proxy, so its cookie
-        // can be Secure and sent from sandboxed pages too. The plain http
-        // listen address leaves SameSite to the browser.
         let host = req
             .headers()
             .get(header::HOST)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
-        let extra = if host.eq_ignore_ascii_case(&listen) {
-            ""
-        } else {
-            "; Secure; SameSite=None"
-        };
-        let cookie = format!(
-            "{COOKIE}={}; Path=/; HttpOnly; Max-Age={COOKIE_MAX_AGE}{extra}",
-            access.cookie
-        );
-        let mut response = StatusCode::SEE_OTHER.into_response();
-        let headers = response.headers_mut();
-        if let (Ok(location), Ok(cookie)) = (
-            HeaderValue::from_str(&target),
-            HeaderValue::from_str(&cookie),
-        ) {
-            headers.insert(header::LOCATION, location);
-            headers.insert(header::SET_COOKIE, cookie);
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return response;
+        if access.token_matches(&token) {
+            let secure = secure_host(host, &listen, req.headers());
+            return logged_in(access, &target, secure);
+        }
+        // A stale link, such as an old bookmark after the token changed,
+        // still shows the page to a browser that already holds the cookie.
+        if access.allows(req.headers()) {
+            return see_other(&target, None);
         }
         return refused();
     }
@@ -237,6 +277,25 @@ mod tests {
             HeaderValue::from_str(&format!("{COOKIE}={TOKEN}")).unwrap(),
         );
         assert!(!access.allows(&headers), "the raw token is not the cookie");
+    }
+
+    #[test]
+    fn only_a_named_host_behind_tls_gets_a_secure_cookie() {
+        let plain = HeaderMap::new();
+        let listen = "0.0.0.0:3410";
+        assert!(secure_host("a3t.example", listen, &plain));
+        assert!(secure_host("a3t.example:8443", listen, &plain));
+        assert!(!secure_host("0.0.0.0:3410", listen, &plain));
+        assert!(!secure_host("192.168.1.20:3410", listen, &plain));
+        assert!(!secure_host("[fe80::1]:3410", listen, &plain));
+        assert!(!secure_host("localhost:3410", listen, &plain));
+        assert!(!secure_host("app.localhost", listen, &plain));
+        let mut http = HeaderMap::new();
+        http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!secure_host("a3t.example", listen, &http));
+        let mut https = HeaderMap::new();
+        https.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(secure_host("a3t.example", listen, &https));
     }
 
     #[test]

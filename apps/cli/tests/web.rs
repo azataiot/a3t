@@ -5464,6 +5464,18 @@ fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
         &[("Cookie", &cookie)],
     );
     assert_eq!(page.status, 200);
+    let stale = request(
+        &server,
+        "GET",
+        "/p/myapp?az_token=0123456789abcdef0123456789abcdeX&status=any",
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(
+        stale.status, 303,
+        "a stale link with a good cookie still shows"
+    );
+    assert_eq!(stale.header("location"), Some("/p/myapp?status=any"));
+    assert!(stale.header("set-cookie").is_none());
     assert_eq!(
         request(
             &server,
@@ -5491,14 +5503,30 @@ fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
 }
 
 #[test]
-fn a_named_host_gets_a_secure_cookie() {
+fn a_named_host_gets_a_secure_cookie_and_an_ip_address_a_plain_one() {
     let s = Sandbox::new();
     s.setup("alpha");
     let server = serve_with(
         &s,
         "alpha",
-        &["--token", TOKEN, "--allow-host", "a3t.example"],
+        &[
+            "--token",
+            TOKEN,
+            "--allow-host",
+            "a3t.example",
+            "--allow-host",
+            "192.168.1.20:3410",
+        ],
     );
+    let lan = request(
+        &server,
+        "GET",
+        &format!("/?az_token={TOKEN}"),
+        &[("Host", "192.168.1.20:3410")],
+    );
+    assert_eq!(lan.status, 303);
+    let set = lan.header("set-cookie").unwrap();
+    assert!(!set.contains("Secure"), "{set}");
     let login = request(
         &server,
         "GET",

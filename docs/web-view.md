@@ -22,7 +22,7 @@ A request passes in one of two ways:
 - **Bearer header**: `Authorization: Bearer <token>`, for scripts and tools.
 - **Login link**: open any page once with `?az_token=<token>` added, such as `https://a3t.example/?az_token=<token>`. The server sets a cookie and sends the browser on to the same address without the token. The cookie lasts a year. Open the link once on each host name, `--pages-host` too.
 
-Any other request gets status 401. On a named host the cookie is `Secure`, so it works only through the TLS proxy. On the plain listen address the cookie has no `SameSite` value, and a browser that treats that as `Lax`, such as Chrome, may not send it for the files that a sandboxed page or doc file loads. Use a named host when you view such pages.
+Any other request gets status 401. A link with an old token still shows the page to a browser that already has the cookie. On a named host the cookie is `Secure`, so it works only through the TLS proxy. On the listen address, an IP address, `localhost`, or a request that the proxy marks `X-Forwarded-Proto: http`, the cookie is not `Secure` and has no `SameSite` value, and a browser that treats that as `Lax`, such as Chrome, may not send it for the files that a sandboxed page or doc file loads. Use a named host when you view such pages.
 
 `az sync` on another machine tells the host with the same token when that machine has `A3T_SERVE_TOKEN` set. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
 
