@@ -1,0 +1,655 @@
+// The ag server as an MCP server, over Streamable HTTP at `/mcp`: search,
+// docs, comments, review rounds and memory notes, as tools an agent calls.
+//
+// An agent's MCP client sends a token as a bearer header. A person's token
+// starts an agent session when the client initializes: the session's id
+// comes back as the `Mcp-Session-Id`, and later requests that name it act
+// as that agent, so every write records "claude, started by Ana, on dev".
+// An agent session's own token acts as its agent from the first request.
+//
+// Each request is answered with one JSON message. The server does not
+// open event streams, so a GET is refused, as the transport allows.
+
+use super::memory::{self, NoteWrite};
+use super::review::{self, NewComment, NewReply, Target};
+use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, scope_of, writer};
+use crate::serve::{App, Shared, Viewer};
+use ag_core::notes;
+use ag_core::server::Actor;
+use ag_core::server::db::NewSession;
+use axum::Json;
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub(super) const PATH: &str = "/mcp";
+const SESSION_HEADER: &str = "mcp-session-id";
+const VERSION_HEADER: &str = "mcp-protocol-version";
+// Newest first: the server answers a client in the version it asked for
+// when it knows it, else in the newest.
+const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_MACHINE: &str = "mcp";
+
+pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
+    router.route(PATH, post(handle).get(no_stream).delete(close))
+}
+
+async fn no_stream() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [("allow", "POST, DELETE")],
+        "this MCP server answers each request in one message and opens no stream",
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Where {
+    // The machine the client runs on, for the agent session it starts:
+    // `/mcp?machine=dev`.
+    #[serde(default)]
+    machine: Option<String>,
+}
+
+fn rpc_error(id: &Value, code: i64, message: impl Into<String>) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
+}
+
+fn rpc_result(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn answer(status: StatusCode, body: Value) -> Response {
+    (status, Json(body)).into_response()
+}
+
+async fn handle(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Query(place): Query<Where>,
+    body: axum::body::Bytes,
+) -> Response {
+    // A browser that is signed in here cannot reach the tools: they take
+    // the token from the Authorization header only.
+    let person_or_agent = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let server = match mode(&app) {
+        Ok(server) => server,
+        Err(response) => return response,
+    };
+    if let Some(version) = headers.get(VERSION_HEADER).and_then(|v| v.to_str().ok())
+        && !VERSIONS.contains(&version)
+    {
+        return answer(
+            StatusCode::BAD_REQUEST,
+            rpc_error(
+                &Value::Null,
+                -32600,
+                format!("unsupported MCP version {version}"),
+            ),
+        );
+    }
+    let message: Value = match serde_json::from_slice(&body) {
+        Ok(message) => message,
+        Err(e) => {
+            return answer(
+                StatusCode::BAD_REQUEST,
+                rpc_error(&Value::Null, -32700, format!("not JSON: {e}")),
+            );
+        }
+    };
+    let Some(object) = message.as_object() else {
+        return answer(
+            StatusCode::BAD_REQUEST,
+            rpc_error(
+                &Value::Null,
+                -32600,
+                "send one JSON-RPC message per request",
+            ),
+        );
+    };
+    let method = object.get("method").and_then(Value::as_str);
+    let Some(id) = object.get("id").cloned() else {
+        // A notification, or a response to a request this server never
+        // makes: nothing to answer.
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let Some(method) = method else {
+        return answer(StatusCode::BAD_REQUEST, rpc_error(&id, -32600, "no method"));
+    };
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+
+    if method == "initialize" {
+        let asked = params
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let version = VERSIONS
+            .iter()
+            .find(|v| **v == asked)
+            .copied()
+            .unwrap_or(VERSIONS[0]);
+        let client = params
+            .pointer("/clientInfo/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let started = if person_or_agent.agent.is_some() {
+            Ok((person_or_agent.clone(), None))
+        } else {
+            let machine = place.machine.unwrap_or_else(|| DEFAULT_MACHINE.to_string());
+            let by = person_or_agent.clone();
+            let work = server.clone();
+            tokio::task::spawn_blocking(move || {
+                let db = work.db.lock().unwrap_or_else(|e| e.into_inner());
+                let new = NewSession {
+                    agent: agent_name(&client),
+                    machine,
+                    harness_session: None,
+                    project: None,
+                    ttl: None,
+                };
+                let (session, _token) = db.start_session(&by, &new)?;
+                db.record(&by, "session.start", &session.id, None)?;
+                let actor = db
+                    .seat_for(&by, &session.id)?
+                    .ok_or_else(|| ag_core::Error::new("the new agent session is not there"))?;
+                Ok((actor, Some(session.id)))
+            })
+            .await
+            .unwrap_or_else(|e| Err(ag_core::Error::new(e.to_string())))
+        };
+        let (actor, session) = match started {
+            Ok(started) => started,
+            Err(e) => {
+                return answer(
+                    StatusCode::OK,
+                    rpc_error(&id, -32603, crate::serve::shown(&app.home, &e.to_string())),
+                );
+            }
+        };
+        let result = json!({
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": false}},
+            "serverInfo": {"name": "ag", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": format!(
+                "The ag server holds docs, their review comments and agents' memory notes. \
+                 You act as {actor}. Read a doc before you write it, and pass the revision \
+                 you read as `base`, so a newer edit is never overwritten. A doc without \
+                 `project` is the person's own."
+            ),
+        });
+        let mut response = answer(StatusCode::OK, rpc_result(&id, result));
+        if let Some(session) = session
+            && let Ok(value) = HeaderValue::from_str(&session)
+        {
+            response.headers_mut().insert(SESSION_HEADER, value);
+        }
+        return response;
+    }
+
+    // Every later request acts as the agent of the session it names.
+    let actor = match seat(&server, &person_or_agent, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let result = match method {
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+            match call(app.clone(), actor, &name, arguments).await {
+                Ok(Ok(value)) => Ok(json!({
+                    "content": [{"type": "text", "text": pretty(&value)}],
+                    "structuredContent": wrap(value),
+                    "isError": false,
+                })),
+                // A tool that ran and failed tells the agent why, so it can
+                // read again or fix its call.
+                Ok(Err(e)) => Ok(json!({
+                    "content": [{"type": "text", "text": crate::serve::shown(&app.home, &e.to_string())}],
+                    "isError": true,
+                })),
+                Err(Unknown(message)) => Err((-32602, message)),
+            }
+        }
+        _ => Err((-32601, format!("no method {method}"))),
+    };
+    match result {
+        Ok(value) => answer(StatusCode::OK, rpc_result(&id, value)),
+        Err((code, message)) => answer(StatusCode::OK, rpc_error(&id, code, message)),
+    }
+}
+
+// The actor of a request after `initialize`. A person's request that names
+// a session acts as its agent; a session that ended or expired is not
+// found, which tells the client to initialize again.
+async fn seat(
+    server: &Arc<crate::serve::identity::ServerMode>,
+    actor: &Actor,
+    headers: &HeaderMap,
+) -> Result<Actor, Response> {
+    let named = headers
+        .get(SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let Some(session) = named else {
+        return Ok(actor.clone());
+    };
+    if actor.agent.is_some() {
+        return Ok(actor.clone());
+    }
+    let (work, by) = (server.clone(), actor.clone());
+    let found = tokio::task::spawn_blocking(move || {
+        let db = work.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.seat_for(&by, &session)
+    })
+    .await;
+    match found {
+        Ok(Ok(Some(agent))) => Ok(agent),
+        Ok(Ok(None)) => Err(answer(
+            StatusCode::NOT_FOUND,
+            rpc_error(
+                &Value::Null,
+                -32001,
+                "this MCP session ended: initialize again",
+            ),
+        )),
+        Ok(Err(e)) => Err(answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            rpc_error(&Value::Null, -32603, e.to_string()),
+        )),
+        Err(e) => Err(answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            rpc_error(&Value::Null, -32603, e.to_string()),
+        )),
+    }
+}
+
+// A client ends its session: the agent session's token is revoked.
+async fn close(State(app): Shared, viewer: Viewer, headers: HeaderMap) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let server = match mode(&app) {
+        Ok(server) => server,
+        Err(response) => return response,
+    };
+    let Some(session) = headers
+        .get(SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let ended = tokio::task::spawn_blocking(move || {
+        let db = server.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.end_session(&actor, &session)?;
+        db.record(&actor, "session.end", &session, None)
+    })
+    .await;
+    match ended {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) if e.kind() == ag_core::ErrorKind::Permission => {
+            StatusCode::FORBIDDEN.into_response()
+        }
+        Ok(Err(e)) if e.kind() == ag_core::ErrorKind::NotFound => {
+            StatusCode::NOT_FOUND.into_response()
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+// The agent an MCP client is, from the name it gives: the names `ag`
+// detects for a shell, else a name made from the client's own.
+fn agent_name(client: &str) -> String {
+    let lower = client.to_ascii_lowercase();
+    for (sign, name) in [
+        ("claude", "claude"),
+        ("codex", "codex"),
+        ("grok", "grok"),
+        ("antigravity", "agy"),
+    ] {
+        if lower.contains(sign) {
+            return name.to_string();
+        }
+    }
+    let made: String = lower
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(20)
+        .collect();
+    let made = made.trim_end_matches('-').to_string();
+    if ag_core::server::actor::check_agent_name(&made).is_ok() {
+        made
+    } else {
+        "mcp".to_string()
+    }
+}
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+// Structured content is an object: a list comes back under `items`.
+fn wrap(value: Value) -> Value {
+    if value.is_object() {
+        value
+    } else {
+        json!({ "items": value })
+    }
+}
+
+struct Unknown(String);
+
+#[derive(Deserialize)]
+struct Args {
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    doc: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    quote: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    wait: Option<u64>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+fn need(value: Option<String>, name: &str) -> ag_core::Result<String> {
+    value.ok_or_else(|| ag_core::Error::invalid(format!("this tool needs `{name}`")))
+}
+
+fn to_value<T: serde::Serialize>(value: T) -> ag_core::Result<Value> {
+    serde_json::to_value(value).map_err(|e| ag_core::Error::new(e.to_string()))
+}
+
+async fn call(
+    app: Arc<App>,
+    actor: Actor,
+    name: &str,
+    arguments: Value,
+) -> Result<ag_core::Result<Value>, Unknown> {
+    if !TOOLS.iter().any(|t| t.0 == name) {
+        return Err(Unknown(format!("no tool {name}")));
+    }
+    let args: Args = match serde_json::from_value(arguments) {
+        Ok(args) => args,
+        Err(e) => return Ok(Err(ag_core::Error::invalid(format!("bad arguments: {e}")))),
+    };
+    if name == "wait_for_review" {
+        let target = match need(args.doc, "doc") {
+            Ok(doc) => Arc::new(Target {
+                project: args.project,
+                doc,
+            }),
+            Err(e) => return Ok(Err(e)),
+        };
+        return Ok(review::wait_for(app, target, args.wait.unwrap_or(30))
+            .await
+            .and_then(to_value));
+    }
+    let name = name.to_string();
+    let ran = tokio::task::spawn_blocking(move || run(&app, actor, &name, args)).await;
+    Ok(ran.unwrap_or_else(|e| Err(ag_core::Error::new(e.to_string()))))
+}
+
+fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value> {
+    let project = args.project.as_deref();
+    let target = || -> ag_core::Result<Target> {
+        Ok(Target {
+            project: args.project.clone(),
+            doc: need(args.doc.clone(), "doc")?,
+        })
+    };
+    match name {
+        "whoami" => Ok(json!({
+            "person": actor.person,
+            "agent": actor.agent.as_ref().map(|seat| seat.name.clone()),
+            "machine": actor.agent.as_ref().map(|seat| seat.machine.clone()),
+            "actor": actor.to_string(),
+            "author": actor.comment_author(),
+        })),
+        "list_projects" => to_value(ag_core::docs::projects(&app.home)?),
+        "search" => to_value(found(
+            app,
+            &SearchQuery {
+                q: need(args.query, "query")?,
+                limit: args.limit,
+                kind: args.kind,
+                all: args.all,
+            },
+        )?),
+        "list_docs" => to_value(doc_list(app, project)?),
+        "read_doc" => to_value(doc_text(app, project, &need(args.doc, "doc")?)?),
+        "write_doc" => to_value(put_doc(
+            app,
+            Viewer(Some(actor)),
+            project,
+            &need(args.doc, "doc")?,
+            &DocWrite {
+                text: need(args.text, "text")?,
+                base: args.base,
+            },
+        )?),
+        "list_comments" => to_value(review::comments_of(app, &target()?)?),
+        "add_comment" => to_value(review::add_comment(
+            app,
+            actor,
+            &target()?,
+            NewComment {
+                id: None,
+                quote: args.quote.unwrap_or_default(),
+                body: need(args.body, "body")?,
+            },
+        )?),
+        "reply_comment" => to_value(review::reply_to(
+            app,
+            actor,
+            &target()?,
+            need(args.id, "id")?,
+            &NewReply {
+                status: need(args.status, "status")?,
+                body: args.body.unwrap_or_default(),
+            },
+        )?),
+        "finish_review" => to_value(review::answer(app, actor, &target()?)?),
+        "read_memory" => match args.path {
+            Some(path) => to_value(notes::read(&app.home, scope_of(project), &path)?),
+            None => to_value(notes::list(&app.home, scope_of(project))?),
+        },
+        "write_memory" => to_value(memory::put(
+            app,
+            Viewer(Some(actor)),
+            project,
+            &need(args.path, "path")?,
+            &NoteWrite {
+                text: need(args.text, "text")?,
+                base: args.base,
+            },
+        )?),
+        other => Err(ag_core::Error::invalid(format!("no tool {other}"))),
+    }
+}
+
+// name, description, read only, properties, required
+type Tool = (
+    &'static str,
+    &'static str,
+    bool,
+    &'static str,
+    &'static [&'static str],
+);
+
+const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
+const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
+
+const TOOLS: [Tool; 13] = [
+    (
+        "whoami",
+        "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
+        true,
+        "",
+        &[],
+    ),
+    (
+        "list_projects",
+        "The projects on the ag server.",
+        true,
+        "",
+        &[],
+    ),
+    (
+        "search",
+        "Search every doc's words. Each hit has its project, name, title and a snippet with matched words in [ and ].",
+        true,
+        r#""query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "kind": {"type": "string", "description": "Only docs of this kind, such as plan or adr."}, "all": {"type": "boolean", "description": "Finished docs too."}"#,
+        &["query"],
+    ),
+    (
+        "list_docs",
+        "The docs of a project, or the person's own, with their titles, kinds and statuses.",
+        true,
+        "PROJECT",
+        &[],
+    ),
+    (
+        "read_doc",
+        "A doc's whole markdown text and its revision. Pass the revision as `base` when you write the doc.",
+        true,
+        "PROJECT, DOC",
+        &["doc"],
+    ),
+    (
+        "write_doc",
+        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge.",
+        false,
+        r#"PROJECT, DOC, "text": {"type": "string"}, "base": {"type": "string"}"#,
+        &["doc", "text"],
+    ),
+    (
+        "list_comments",
+        "The review comments of a doc, with every reply and status.",
+        true,
+        "PROJECT, DOC",
+        &["doc"],
+    ),
+    (
+        "add_comment",
+        "Comment on a doc, quoting the words the comment is about.",
+        false,
+        r#"PROJECT, DOC, "body": {"type": "string"}, "quote": {"type": "string", "description": "The words of the doc that the comment is about."}"#,
+        &["doc", "body"],
+    ),
+    (
+        "reply_comment",
+        "Answer a comment and set its status.",
+        false,
+        r#"PROJECT, DOC, "id": {"type": "string"}, "status": {"type": "string", "enum": ["open", "addressed", "done", "declined"]}, "body": {"type": "string"}"#,
+        &["doc", "id", "status"],
+    ),
+    (
+        "wait_for_review",
+        "Wait up to `wait` seconds (at most 60) for the doc's owner to send a review round. Answers state round (answer each thread, then finish_review), ended (stop waiting) or waiting (call again).",
+        true,
+        r#"PROJECT, DOC, "wait": {"type": "integer", "minimum": 0, "maximum": 60}"#,
+        &["doc"],
+    ),
+    (
+        "finish_review",
+        "Say the open review round is answered, after replying to each of its comments.",
+        false,
+        "PROJECT, DOC",
+        &["doc"],
+    ),
+    (
+        "read_memory",
+        "Agents' memory notes: every markdown note of a project's memory, or of the person's own, or one note by its path.",
+        true,
+        r#"PROJECT, "path": {"type": "string", "description": "One note, such as claude/plan.md. Leave it out for all."}"#,
+        &[],
+    ),
+    (
+        "write_memory",
+        "Write one memory note's whole markdown. Pass `base`: the revision you read, or \"new\".",
+        false,
+        r#"PROJECT, "path": {"type": "string", "description": "Such as codex/notes.md: parts of letters, digits, . _ and -, ending in .md."}, "text": {"type": "string"}, "base": {"type": "string"}"#,
+        &["path", "text"],
+    ),
+];
+
+fn tools() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|(name, description, read_only, properties, required)| {
+            let properties = properties.replace("PROJECT", PROJECT).replace("DOC", DOC);
+            let properties: Value =
+                serde_json::from_str(&format!("{{{properties}}}")).expect("tool schema");
+            json!({
+                "name": name,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": false,
+                },
+                "annotations": {"readOnlyHint": read_only, "openWorldHint": false},
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_a_schema_and_a_name_an_agent_takes() {
+        for tool in tools() {
+            assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        }
+        assert_eq!(agent_name("claude-code"), "claude");
+        assert_eq!(agent_name("codex-mcp-client"), "codex");
+        assert_eq!(agent_name("My Editor 2"), "my-editor-2");
+        assert_eq!(agent_name(""), "mcp");
+        assert_eq!(agent_name("!!!"), "mcp");
+        let names: std::collections::HashSet<&str> = TOOLS.iter().map(|t| t.0).collect();
+        assert_eq!(names.len(), TOOLS.len());
+    }
+}

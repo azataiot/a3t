@@ -1,11 +1,12 @@
 // Comments and review rounds of a doc, over the API: what an agent reads
 // and answers in place of the comment files of a store.
 
-use super::{blocking, failed, problem, reader, writer};
+use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::comments::{self, QuestionAnswer, Round, Thread};
 use ag_core::docs::{self, Scope};
 use ag_core::review::{self, Outcome};
+use ag_core::server::Actor;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -34,9 +35,9 @@ pub(super) fn mount(router: Router<Arc<App>>, doc: &str) -> Router<Arc<App>> {
 // `doc`, with `id` on a reply.
 type Parts = Path<BTreeMap<String, String>>;
 
-struct Target {
-    project: Option<String>,
-    doc: String,
+pub(super) struct Target {
+    pub(super) project: Option<String>,
+    pub(super) doc: String,
 }
 
 impl Target {
@@ -56,7 +57,7 @@ impl Target {
 }
 
 #[derive(Serialize)]
-struct Comments {
+pub(super) struct Comments {
     threads: Vec<Thread>,
     questions: Vec<QuestionAnswer>,
     // Event files the server could not read, so a short list is never
@@ -69,35 +70,40 @@ async fn list(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> Respons
         return response;
     }
     let target = Target::of(&parts);
-    blocking(move || {
-        let loaded = docs::find(&app.home, target.scope(), &target.doc)
-            .and_then(|doc| comments::load(&doc.comments_dir()));
-        match loaded {
-            Ok(loaded) => Json(Comments {
-                threads: loaded.threads,
-                questions: loaded.questions,
-                unreadable: loaded.unreadable,
-            })
-            .into_response(),
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match comments_of(&app, &target) {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
 }
 
+pub(super) fn comments_of(app: &App, target: &Target) -> ag_core::Result<Comments> {
+    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
+    let loaded = comments::load(&doc.comments_dir())?;
+    Ok(Comments {
+        threads: loaded.threads,
+        questions: loaded.questions,
+        unreadable: loaded
+            .unreadable
+            .iter()
+            .map(|u| crate::serve::shown(&app.home, u))
+            .collect(),
+    })
+}
+
 #[derive(Deserialize)]
-struct NewComment {
+pub(super) struct NewComment {
     // A client's own id, so a comment sent again after a lost answer is
     // not added twice.
     #[serde(default)]
-    id: Option<String>,
+    pub(super) id: Option<String>,
     #[serde(default)]
-    quote: String,
-    body: String,
+    pub(super) quote: String,
+    pub(super) body: String,
 }
 
 #[derive(Serialize)]
-struct Added {
+pub(super) struct Added {
     id: String,
     author: String,
 }
@@ -114,35 +120,38 @@ async fn add(
         Err(response) => return response,
     };
     let target = Target::of(&parts);
-    blocking(move || {
-        if input.body.trim().is_empty() {
-            return problem(StatusCode::BAD_REQUEST, "a comment needs a body");
-        }
-        let id = input.id.unwrap_or_else(comments::new_id);
-        let author = actor.comment_author();
-        let added = docs::find(&app.home, target.scope(), &target.doc).and_then(|doc| {
-            comments::check_id(&id)?;
-            let dir = doc.comments_dir();
-            let id = comments::add(&dir, &id, &author, &input.quote, &input.body)?;
-            Ok((dir, id))
-        });
-        match added {
-            Ok((dir, id)) => {
-                app.wrote(&Viewer(Some(actor)), "comment.add", &dir);
-                (StatusCode::CREATED, Json(Added { id, author })).into_response()
-            }
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match add_comment(&app, actor, &target, input) {
+        Ok(added) => (StatusCode::CREATED, Json(added)).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
 }
 
+pub(super) fn add_comment(
+    app: &App,
+    actor: Actor,
+    target: &Target,
+    input: NewComment,
+) -> ag_core::Result<Added> {
+    if input.body.trim().is_empty() {
+        return Err(ag_core::Error::invalid("a comment needs a body"));
+    }
+    let id = input.id.unwrap_or_else(comments::new_id);
+    comments::check_id(&id)?;
+    let author = actor.comment_author();
+    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
+    let dir = doc.comments_dir();
+    let id = comments::add(&dir, &id, &author, &input.quote, &input.body)?;
+    app.wrote(&Viewer(Some(actor)), "comment.add", &dir);
+    Ok(Added { id, author })
+}
+
 #[derive(Deserialize)]
-struct NewReply {
+pub(super) struct NewReply {
     // open, addressed, done or declined.
-    status: String,
+    pub(super) status: String,
     #[serde(default)]
-    body: String,
+    pub(super) body: String,
 }
 
 async fn reply(
@@ -158,23 +167,27 @@ async fn reply(
     };
     let target = Target::of(&parts);
     let to = parts.get("id").cloned().unwrap_or_default();
-    blocking(move || {
-        let author = actor.comment_author();
-        let by = actor.detected();
-        let replied = docs::find(&app.home, target.scope(), &target.doc).and_then(|doc| {
-            let dir = doc.comments_dir();
-            comments::reply(&dir, &to, &author, by.as_ref(), &input.status, &input.body)?;
-            Ok(dir)
-        });
-        match replied {
-            Ok(dir) => {
-                app.wrote(&Viewer(Some(actor)), "comment.reply", &dir);
-                (StatusCode::CREATED, Json(Added { id: to, author })).into_response()
-            }
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match reply_to(&app, actor, &target, to, &input) {
+        Ok(added) => (StatusCode::CREATED, Json(added)).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
+}
+
+pub(super) fn reply_to(
+    app: &App,
+    actor: Actor,
+    target: &Target,
+    to: String,
+    input: &NewReply,
+) -> ag_core::Result<Added> {
+    let author = actor.comment_author();
+    let by = actor.detected();
+    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
+    let dir = doc.comments_dir();
+    comments::reply(&dir, &to, &author, by.as_ref(), &input.status, &input.body)?;
+    app.wrote(&Viewer(Some(actor)), "comment.reply", &dir);
+    Ok(Added { id: to, author })
 }
 
 #[derive(Deserialize)]
@@ -186,7 +199,7 @@ struct WaitQuery {
 
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
-enum Review {
+pub(super) enum Review {
     // The owner sent the doc: answer each thread, then say done.
     Round {
         round: Box<Round>,
@@ -212,39 +225,51 @@ async fn wait(
         return response;
     }
     let target = Arc::new(Target::of(&parts));
-    let until = Instant::now() + Duration::from_secs(query.wait.min(MAX_WAIT));
+    match wait_for(app.clone(), target, query.wait).await {
+        Ok(review) => Json(review).into_response(),
+        Err(e) => failed(&app, &e),
+    }
+}
+
+// Looks for a round until one comes or `wait` seconds pass, at most a
+// minute.
+pub(super) async fn wait_for(
+    app: Arc<App>,
+    target: Arc<Target>,
+    wait: u64,
+) -> ag_core::Result<Review> {
+    let until = Instant::now() + Duration::from_secs(wait.min(MAX_WAIT));
     loop {
         let (work, look) = (app.clone(), target.clone());
         let checked =
             tokio::task::spawn_blocking(move || review::check(&work.home, look.scope(), &look.doc))
-                .await;
+                .await
+                .map_err(|e| ag_core::Error::new(e.to_string()))??;
         let review = match checked {
-            Ok(Ok(Some(Outcome::Round {
+            Some(Outcome::Round {
                 round,
                 threads,
                 questions,
                 warnings,
-            }))) => Review::Round {
+            }) => Review::Round {
                 round,
                 threads,
                 questions,
                 warnings,
             },
-            Ok(Ok(Some(Outcome::Ended(status)))) => Review::Ended { status },
-            Ok(Ok(Some(Outcome::TimedOut) | None)) => Review::Waiting,
-            Ok(Err(e)) => return failed(&app, &e),
-            Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            Some(Outcome::Ended(status)) => Review::Ended { status },
+            Some(Outcome::TimedOut) | None => Review::Waiting,
         };
         let now = Instant::now();
         if !matches!(review, Review::Waiting) || now >= until {
-            return Json(review).into_response();
+            return Ok(review);
         }
         tokio::time::sleep(POLL.min(until - now)).await;
     }
 }
 
 #[derive(Serialize)]
-struct Answered {
+pub(super) struct Answered {
     round: String,
 }
 
@@ -259,21 +284,18 @@ async fn done(
         Err(response) => return response,
     };
     let target = Target::of(&parts);
-    blocking(move || {
-        let author = actor.comment_author();
-        let by = actor.detected();
-        let answered = review::done(&app.home, target.scope(), &target.doc, &author, by.as_ref())
-            .and_then(|round| {
-                let doc = docs::find(&app.home, target.scope(), &target.doc)?;
-                Ok((round, doc.comments_dir()))
-            });
-        match answered {
-            Ok((round, dir)) => {
-                app.wrote(&Viewer(Some(actor)), "review.done", &dir);
-                Json(Answered { round }).into_response()
-            }
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match answer(&app, actor, &target) {
+        Ok(answered) => Json(answered).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
+}
+
+pub(super) fn answer(app: &App, actor: Actor, target: &Target) -> ag_core::Result<Answered> {
+    let author = actor.comment_author();
+    let by = actor.detected();
+    let round = review::done(&app.home, target.scope(), &target.doc, &author, by.as_ref())?;
+    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
+    app.wrote(&Viewer(Some(actor)), "review.done", &doc.comments_dir());
+    Ok(Answered { round })
 }

@@ -1,0 +1,128 @@
+// The agents' memory notes, over the API: the markdown under `memory/` for
+// the user and under a project's `memory/`, read and written whole.
+
+use super::{WRITE_TURN, base_of, blocking, failed, reader, scope_of, writer};
+use crate::serve::{App, Shared, Viewer};
+use ag_core::notes;
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
+    router
+        .route(&at("/p/{project}/memory"), get(list))
+        .route(&at("/u/memory"), get(list))
+        .route(&at("/p/{project}/memory/{*path}"), get(read).put(write))
+        .route(&at("/u/memory/{*path}"), get(read).put(write))
+}
+
+type Parts = Path<BTreeMap<String, String>>;
+
+async fn list(State(app): Shared, viewer: Viewer, parts: Option<Parts>) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    let project = parts.and_then(|Path(p)| p.get("project").cloned());
+    blocking(
+        move || match notes::list(&app.home, scope_of(project.as_deref())) {
+            Ok(found) => Json(found).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn read(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || {
+        let project = parts.get("project").map(String::as_str);
+        let path = parts.get("path").map(String::as_str).unwrap_or_default();
+        match notes::read(&app.home, scope_of(project), path) {
+            Ok(note) => Json(note).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct NoteWrite {
+    pub(super) text: String,
+    #[serde(default)]
+    pub(super) base: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct NoteWritten {
+    pub(super) revision: String,
+    pub(super) created: bool,
+    pub(super) changed: bool,
+}
+
+// Writes a note and records it in the history, as the API and MCP both do.
+pub(super) fn put(
+    app: &App,
+    viewer: Viewer,
+    project: Option<&str>,
+    path: &str,
+    input: &NoteWrite,
+) -> ag_core::Result<NoteWritten> {
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let written = notes::put(
+        &app.home,
+        scope_of(project),
+        path,
+        &input.text,
+        base_of(input.base.as_deref()),
+    )?;
+    if written.changed {
+        let action = if written.created {
+            "memory.create"
+        } else {
+            "memory.write"
+        };
+        app.wrote(&viewer, action, &written.file);
+    }
+    Ok(NoteWritten {
+        revision: written.revision,
+        created: written.created,
+        changed: written.changed,
+    })
+}
+
+async fn write(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(parts): Parts,
+    Json(input): Json<NoteWrite>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let project = parts.get("project").map(String::as_str);
+        let path = parts.get("path").map(String::as_str).unwrap_or_default();
+        match put(&app, Viewer(Some(actor)), project, path, &input) {
+            Ok(written) => {
+                let status = if written.created {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                };
+                (status, Json(written)).into_response()
+            }
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}

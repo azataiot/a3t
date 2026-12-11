@@ -20,6 +20,8 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod mcp;
+mod memory;
 mod review;
 
 pub(super) const PREFIX: &str = "/api/v1";
@@ -40,6 +42,8 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         )
         .route(&at("/u/docs/{doc}"), get(read_user_doc).put(write_user_doc))
         .route(&at("/search"), get(find));
+    let router = memory::mount(router, &at);
+    let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
     review::mount(router, &at("/u/docs/{doc}"))
 }
@@ -316,31 +320,32 @@ async fn list(app: Arc<App>, viewer: Viewer, project: Option<String>) -> Respons
     if let Err(response) = reader(viewer) {
         return response;
     }
-    blocking(move || {
-        let scope = scope_of(project.as_deref());
-        match docs::docs(&app.home, scope) {
-            Ok(listed) => Json(DocList {
-                docs: listed
-                    .items
-                    .into_iter()
-                    .map(|d| DocEntry {
-                        title: d.title(),
-                        kind: d.meta.get("kind").cloned(),
-                        status: d.meta.get("status").cloned(),
-                        name: d.name,
-                    })
-                    .collect(),
-                unreadable: listed
-                    .unreadable
-                    .iter()
-                    .map(|u| super::shown(&app.home, u))
-                    .collect(),
-            })
-            .into_response(),
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match doc_list(&app, project.as_deref()) {
+        Ok(listed) => Json(listed).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
+}
+
+fn doc_list(app: &App, project: Option<&str>) -> ag_core::Result<DocList> {
+    let listed = docs::docs(&app.home, scope_of(project))?;
+    Ok(DocList {
+        docs: listed
+            .items
+            .into_iter()
+            .map(|d| DocEntry {
+                title: d.title(),
+                kind: d.meta.get("kind").cloned(),
+                status: d.meta.get("status").cloned(),
+                name: d.name,
+            })
+            .collect(),
+        unreadable: listed
+            .unreadable
+            .iter()
+            .map(|u| super::shown(&app.home, u))
+            .collect(),
+    })
 }
 
 fn scope_of(project: Option<&str>) -> Scope<'_> {
@@ -382,28 +387,24 @@ async fn read(app: Arc<App>, viewer: Viewer, project: Option<String>, name: Stri
     if let Err(response) = reader(viewer) {
         return response;
     }
-    blocking(move || {
-        let scope = scope_of(project.as_deref());
-        let found = docs::find(&app.home, scope, &name).and_then(|doc| {
-            let text = docs::read(&doc)?;
-            Ok((doc, text))
-        });
-        match found {
-            Ok((doc, text)) => {
-                let (project, name) = docs::stored_names(&app.home, &doc);
-                Json(DocText {
-                    project,
-                    name,
-                    title: doc.title(),
-                    revision: docs::revision(&text),
-                    text,
-                })
-                .into_response()
-            }
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match doc_text(&app, project.as_deref(), &name) {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
+}
+
+fn doc_text(app: &App, project: Option<&str>, name: &str) -> ag_core::Result<DocText> {
+    let doc = docs::find(&app.home, scope_of(project), name)?;
+    let text = docs::read(&doc)?;
+    let (project, name) = docs::stored_names(&app.home, &doc);
+    Ok(DocText {
+        project,
+        name,
+        title: doc.title(),
+        revision: docs::revision(&text),
+        text,
+    })
 }
 
 #[derive(Deserialize)]
@@ -458,43 +459,60 @@ async fn write(
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    blocking(move || {
-        let scope = scope_of(project.as_deref());
-        let base = match input.base.as_deref() {
-            None => Base::Any,
-            Some("new") => Base::New,
-            Some(revision) => Base::Revision(revision),
-        };
-        let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
-        match docs::put(&app.home, scope, &name, &input.text, base) {
-            Ok(put) => {
-                if put.changed {
-                    let action = if put.created {
-                        "doc.create"
-                    } else {
-                        "doc.write"
-                    };
-                    app.wrote(&Viewer(Some(actor)), action, &put.doc.path);
-                }
-                let status = if put.created {
+    blocking(
+        move || match put_doc(&app, Viewer(Some(actor)), project.as_deref(), &name, &input) {
+            Ok(written) => {
+                let status = if written.created {
                     StatusCode::CREATED
                 } else {
                     StatusCode::OK
                 };
-                (
-                    status,
-                    Json(DocWritten {
-                        revision: put.revision,
-                        created: put.created,
-                        changed: put.changed,
-                    }),
-                )
-                    .into_response()
+                (status, Json(written)).into_response()
             }
             Err(e) => failed(&app, &e),
-        }
-    })
+        },
+    )
     .await
+}
+
+// "new" names a doc that must not be there yet; no base writes over
+// whatever is there.
+fn base_of(base: Option<&str>) -> Base<'_> {
+    match base {
+        None => Base::Any,
+        Some("new") => Base::New,
+        Some(revision) => Base::Revision(revision),
+    }
+}
+
+fn put_doc(
+    app: &App,
+    viewer: Viewer,
+    project: Option<&str>,
+    name: &str,
+    input: &DocWrite,
+) -> ag_core::Result<DocWritten> {
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let put = docs::put(
+        &app.home,
+        scope_of(project),
+        name,
+        &input.text,
+        base_of(input.base.as_deref()),
+    )?;
+    if put.changed {
+        let action = if put.created {
+            "doc.create"
+        } else {
+            "doc.write"
+        };
+        app.wrote(&viewer, action, &put.doc.path);
+    }
+    Ok(DocWritten {
+        revision: put.revision,
+        created: put.created,
+        changed: put.changed,
+    })
 }
 
 #[derive(Deserialize)]
@@ -525,40 +543,41 @@ async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuer
     if let Err(response) = reader(viewer) {
         return response;
     }
-    blocking(move || {
-        let filter = search::Filter {
-            kind: query.kind,
-            disposition: None,
-            all: query.all,
-        };
-        let limit = query.limit.unwrap_or(20).clamp(1, SEARCH_LIMIT);
-        match search::search(&app.home, &query.q, limit, &filter) {
-            Ok(hits) => Json(
-                hits.into_iter()
-                    .map(|h| Found {
-                        snippet: h
-                            .snippet
-                            .iter()
-                            .map(|s| {
-                                if s.matched {
-                                    format!("[{}]", s.text)
-                                } else {
-                                    s.text.clone()
-                                }
-                            })
-                            .collect(),
-                        project: h.project,
-                        name: h.name,
-                        title: h.title,
-                        kind: h.kind,
-                        status: h.status,
-                        url: h.url,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .into_response(),
-            Err(e) => failed(&app, &e),
-        }
+    blocking(move || match found(&app, &query) {
+        Ok(hits) => Json(hits).into_response(),
+        Err(e) => failed(&app, &e),
     })
     .await
+}
+
+fn found(app: &App, query: &SearchQuery) -> ag_core::Result<Vec<Found>> {
+    let filter = search::Filter {
+        kind: query.kind.clone(),
+        disposition: None,
+        all: query.all,
+    };
+    let limit = query.limit.unwrap_or(20).clamp(1, SEARCH_LIMIT);
+    let hits = search::search(&app.home, &query.q, limit, &filter)?;
+    Ok(hits
+        .into_iter()
+        .map(|h| Found {
+            snippet: h
+                .snippet
+                .iter()
+                .map(|s| {
+                    if s.matched {
+                        format!("[{}]", s.text)
+                    } else {
+                        s.text.clone()
+                    }
+                })
+                .collect(),
+            project: h.project,
+            name: h.name,
+            title: h.title,
+            kind: h.kind,
+            status: h.status,
+            url: h.url,
+        })
+        .collect())
 }

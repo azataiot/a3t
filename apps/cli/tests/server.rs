@@ -733,3 +733,292 @@ fn two_machines_and_two_agents_share_a_doc_through_ag_remote() {
     );
     text(&run("mac", &["remote", "unset"], ""));
 }
+
+#[test]
+fn an_agent_uses_the_server_through_mcp() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = format!("Bearer {}", added.lines().nth(1).unwrap());
+    let doc = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "---\ntitle: Plan\n---\n\nShip it.\n").unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let post = |auth: Option<&str>, session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream");
+        if let Some(auth) = auth {
+            request = request.header("Authorization", auth);
+        }
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http.run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let initialize = |name: &str| {
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": name, "version": "1"}}})
+    };
+
+    assert_eq!(
+        post(None, None, initialize("claude-code"))
+            .status()
+            .as_u16(),
+        401
+    );
+    let mut opened = post(Some(&person), None, initialize("claude-code"));
+    assert_eq!(opened.status().as_u16(), 200);
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let opened = json(&mut opened);
+    assert_eq!(opened["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(opened["result"]["serverInfo"]["name"], "ag");
+    let initialized = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    assert_eq!(
+        post(Some(&person), Some(&session), initialized)
+            .status()
+            .as_u16(),
+        202
+    );
+
+    let mut next = 1;
+    let mut call = |session: Option<&str>, auth: &str, tool: &str, args: serde_json::Value| {
+        next += 1;
+        let mut answered = post(
+            Some(auth),
+            session,
+            serde_json::json!({"jsonrpc": "2.0", "id": next, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        assert_eq!(answered.status().as_u16(), 200);
+        json(&mut answered)
+    };
+    let me = &call(Some(&session), &person, "whoami", serde_json::json!({}))["result"];
+    assert_eq!(
+        me["structuredContent"]["actor"],
+        "claude, started by Ana, on dev"
+    );
+
+    let mut listed = post(
+        Some(&person),
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "id": "t", "method": "tools/list"}),
+    );
+    let listed = json(&mut listed);
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for name in [
+        "search",
+        "read_doc",
+        "write_doc",
+        "add_comment",
+        "reply_comment",
+        "read_memory",
+        "write_memory",
+    ] {
+        assert!(names.contains(&name), "{name} not in {names:?}");
+    }
+
+    let read = call(
+        Some(&session),
+        &person,
+        "read_doc",
+        serde_json::json!({"project": "demo", "doc": "plan"}),
+    );
+    let revision = read["result"]["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let text = "---\ntitle: Plan\n---\n\nShip it Friday.\n";
+    let wrote = call(
+        Some(&session),
+        &person,
+        "write_doc",
+        serde_json::json!({"project": "demo", "doc": "plan", "text": text, "base": revision}),
+    );
+    assert_eq!(wrote["result"]["isError"], false, "{wrote}");
+    let stale = call(
+        Some(&session),
+        &person,
+        "write_doc",
+        serde_json::json!({"project": "demo", "doc": "plan", "text": "x", "base": revision}),
+    );
+    assert_eq!(stale["result"]["isError"], true);
+    assert!(
+        stale["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("changed")
+    );
+    let hits = call(
+        Some(&session),
+        &person,
+        "search",
+        serde_json::json!({"query": "Friday"}),
+    );
+    assert_eq!(
+        hits["result"]["structuredContent"]["items"][0]["name"], "plan",
+        "{hits}"
+    );
+
+    let commented = call(
+        Some(&session),
+        &person,
+        "add_comment",
+        serde_json::json!({"project": "demo", "doc": "plan", "quote": "Friday", "body": "Which one?"}),
+    );
+    assert_eq!(
+        commented["result"]["structuredContent"]["author"], "agent@dev",
+        "{commented}"
+    );
+    let noted = call(
+        Some(&session),
+        &person,
+        "write_memory",
+        serde_json::json!({"project": "demo", "path": "claude/plan.md", "text": "Ana wants Friday.\n", "base": "new"}),
+    );
+    assert_eq!(
+        noted["result"]["structuredContent"]["created"], true,
+        "{noted}"
+    );
+    let escaped = call(
+        Some(&session),
+        &person,
+        "write_memory",
+        serde_json::json!({"project": "demo", "path": "../x.md", "text": "x"}),
+    );
+    assert_eq!(escaped["result"]["isError"], true);
+    let notes = call(
+        Some(&session),
+        &person,
+        "read_memory",
+        serde_json::json!({"project": "demo"}),
+    );
+    assert_eq!(
+        notes["result"]["structuredContent"]["notes"][0]["text"],
+        "Ana wants Friday.\n"
+    );
+    let unknown = call(
+        Some(&session),
+        &person,
+        "drop_tables",
+        serde_json::json!({}),
+    );
+    assert_eq!(unknown["error"]["code"], -32602);
+
+    // A session that is not the person's own is not found.
+    let wrong = post(
+        Some(&person),
+        Some("nope"),
+        serde_json::json!({"jsonrpc": "2.0", "id": 9, "method": "ping"}),
+    );
+    assert_eq!(wrong.status().as_u16(), 404);
+
+    // An agent session's own token acts as its agent from the start.
+    let mut started = http
+        .run(
+            ureq::http::Request::builder()
+                .method("POST")
+                .uri(format!("{}/api/v1/sessions", server.base))
+                .header("Authorization", &person)
+                .header("Content-Type", "application/json")
+                .body(r#"{"agent":"codex","machine":"mac"}"#.to_string())
+                .unwrap(),
+        )
+        .unwrap();
+    let codex = format!("Bearer {}", json(&mut started)["token"].as_str().unwrap());
+    let opened = post(Some(&codex), None, initialize("codex-mcp-client"));
+    assert!(opened.headers().get("mcp-session-id").is_none());
+    let me = &call(None, &codex, "whoami", serde_json::json!({}))["result"];
+    assert_eq!(
+        me["structuredContent"]["actor"],
+        "codex, started by Ana, on mac"
+    );
+
+    let closed = http
+        .run(
+            ureq::http::Request::builder()
+                .method("DELETE")
+                .uri(&mcp)
+                .header("Authorization", &person)
+                .header("Mcp-Session-Id", &session)
+                .body(String::new())
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(closed.status().as_u16(), 204);
+    let gone = post(
+        Some(&person),
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "id": 10, "method": "ping"}),
+    );
+    assert_eq!(gone.status().as_u16(), 404);
+
+    // The same notes over the JSON API.
+    let api = |method: &str, path: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", &person)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap()
+    };
+    let mut project_notes = api("GET", "/p/demo/memory", "");
+    assert_eq!(
+        json(&mut project_notes)["notes"][0]["path"],
+        "claude/plan.md"
+    );
+    let mut own = api(
+        "PUT",
+        "/u/memory/codex/mac/notes.md",
+        r#"{"text":"Mine.\n"}"#,
+    );
+    assert_eq!(own.status().as_u16(), 201);
+    assert_eq!(json(&mut own)["created"], true);
+    let mut one = api("GET", "/u/memory/codex/mac/notes.md", "");
+    assert_eq!(json(&mut one)["text"], "Mine.\n");
+    let mut all = api("GET", "/u/memory", "");
+    assert_eq!(json(&mut all)["notes"][0]["path"], "codex/mac/notes.md");
+    assert_eq!(
+        api("GET", "/u/memory/../x.md", "").status().as_u16() / 100,
+        4
+    );
+
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%an|%s"])
+        .current_dir(&data_dir)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    for line in [
+        "claude, started by Ana, on dev|memory.create projects/demo/memory/claude/plan.md",
+        "claude, started by Ana, on dev|comment.add projects/demo/docs/plan/comments",
+        "claude, started by Ana, on dev|doc.write projects/demo/docs/plan/index.md",
+    ] {
+        assert!(log.contains(line), "{line} not in {log}");
+    }
+}

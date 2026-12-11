@@ -1,0 +1,314 @@
+// The memory that agents keep as markdown: `memory/` for the user and
+// `projects/<name>/memory/` for a project, as a store lays them out. The ag
+// server reads and writes these notes for an agent that has no store, so
+// an agent on one machine reads what an agent on another wrote.
+
+use crate::docs::{Base, Scope, check_part, revision};
+use crate::{Error, Home, Result};
+use std::path::{Path, PathBuf};
+
+// A note is read whole, so one large file cannot fill an answer.
+const MAX_NOTE: u64 = 256 * 1024;
+const MAX_NOTES: usize = 500;
+const MAX_DEPTH: usize = 6;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Note {
+    // The note's path inside the memory folder, with `/` between parts.
+    pub path: String,
+    pub revision: String,
+    pub text: String,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Notes {
+    pub notes: Vec<Note>,
+    // Notes left out, with why: too large, unreadable, or past the limit.
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Written {
+    // The file the note is in, for the history.
+    pub file: PathBuf,
+    pub created: bool,
+    pub changed: bool,
+    pub revision: String,
+}
+
+fn memory_dir(home: &Home, scope: Scope) -> Result<PathBuf> {
+    match scope {
+        Scope::Project(project) => {
+            check_part(project)?;
+            let dir = home.project(project);
+            if !crate::docs::real_dir(&dir)? {
+                return Err(Error::not_found(format!("no project {project}")));
+            }
+            Ok(dir.join("memory"))
+        }
+        Scope::User => Ok(home.root.join("memory")),
+    }
+}
+
+// A note's path: markdown, in folders whose names a doc could have.
+fn note_path(path: &str) -> Result<Vec<&str>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() > MAX_DEPTH {
+        return Err(Error::invalid(format!(
+            "{path:?} is too deep: at most {MAX_DEPTH} parts"
+        )));
+    }
+    for part in &parts {
+        check_part(part).map_err(|_| {
+            Error::invalid(format!(
+                "{path:?} is not a note path: use parts of letters, digits, . _ and -, joined by /"
+            ))
+        })?;
+    }
+    if !path.ends_with(".md") {
+        return Err(Error::invalid(format!(
+            "{path:?} is not markdown: end it with .md"
+        )));
+    }
+    Ok(parts)
+}
+
+pub fn list(home: &Home, scope: Scope) -> Result<Notes> {
+    let root = memory_dir(home, scope)?;
+    let mut notes = Notes::default();
+    if !crate::docs::real_dir(&root)? {
+        return Ok(notes);
+    }
+    walk(&root, &root, 0, &mut notes)?;
+    notes.notes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(notes)
+}
+
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Notes) -> Result<()> {
+    let shown = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| Error::io(dir, e))?
+        .filter_map(|e| e.ok())
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            out.skipped.push(format!("{}: unreadable", shown(&path)));
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            if depth + 1 < MAX_DEPTH {
+                walk(root, &path, depth + 1, out)?;
+            }
+            continue;
+        }
+        if !kind.is_file() || !name.ends_with(".md") {
+            continue;
+        }
+        if out.notes.len() >= MAX_NOTES {
+            out.skipped
+                .push(format!("{}: past {MAX_NOTES} notes", shown(&path)));
+            continue;
+        }
+        match entry.metadata() {
+            Ok(m) if m.len() > MAX_NOTE => {
+                out.skipped.push(format!(
+                    "{}: larger than {} KiB",
+                    shown(&path),
+                    MAX_NOTE / 1024
+                ));
+                continue;
+            }
+            Err(_) => {
+                out.skipped.push(format!("{}: unreadable", shown(&path)));
+                continue;
+            }
+            _ => {}
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => out.notes.push(Note {
+                path: shown(&path),
+                revision: revision(&text),
+                text,
+            }),
+            Err(_) => out.skipped.push(format!("{}: unreadable", shown(&path))),
+        }
+    }
+    Ok(())
+}
+
+pub fn read(home: &Home, scope: Scope, path: &str) -> Result<Note> {
+    let parts = note_path(path)?;
+    let file = resolve(&memory_dir(home, scope)?, &parts)?;
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::not_found(format!("no note {path}")));
+        }
+        Err(e) => return Err(Error::io(&file, e)),
+    };
+    Ok(Note {
+        path: path.to_string(),
+        revision: revision(&text),
+        text,
+    })
+}
+
+// The file of a note, refusing a symlink anywhere on the way, so a write
+// never lands outside the memory folder.
+fn resolve(root: &Path, parts: &[&str]) -> Result<PathBuf> {
+    let mut at = root.to_path_buf();
+    if crate::docs::is_link(&at) {
+        return Err(Error::permission(format!(
+            "{} is a symlink, which the server does not write through",
+            at.display()
+        )));
+    }
+    for part in parts {
+        at.push(part);
+        if crate::docs::is_link(&at) {
+            return Err(Error::permission(format!(
+                "{} is a symlink, which the server does not write through",
+                at.display()
+            )));
+        }
+    }
+    Ok(at)
+}
+
+pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Result<Written> {
+    let parts = note_path(path)?;
+    if text.len() as u64 > MAX_NOTE {
+        return Err(Error::invalid(format!(
+            "a note holds at most {} KiB",
+            MAX_NOTE / 1024
+        )));
+    }
+    let file = resolve(&memory_dir(home, scope)?, &parts)?;
+    let current = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(Error::io(&file, e)),
+    };
+    let new_revision = revision(text);
+    match (&current, base) {
+        (None, Base::Revision(_)) => {
+            return Err(Error::conflict(format!(
+                "{path} is not there any more: read it again"
+            )));
+        }
+        (Some(_), Base::New) => {
+            return Err(Error::conflict(format!("{path} is there already")));
+        }
+        (Some(current), Base::Revision(want)) if revision(current) != want => {
+            return Err(Error::conflict(format!(
+                "{path} changed since you read it: read it again"
+            )));
+        }
+        (Some(current), _) if current == text => {
+            return Ok(Written {
+                file,
+                created: false,
+                changed: false,
+                revision: new_revision,
+            });
+        }
+        _ => {}
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    crate::fs_util::write_atomic(&file, text.as_bytes(), None, true)?;
+    Ok(Written {
+        file,
+        created: current.is_none(),
+        changed: true,
+        revision: new_revision,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> (tempfile::TempDir, Home) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home {
+            root: tmp.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(home.project("demo")).unwrap();
+        (tmp, home)
+    }
+
+    #[test]
+    fn a_note_is_written_once_per_revision_and_listed() {
+        let (_tmp, home) = home();
+        let scope = Scope::Project("demo");
+        let first = put(&home, scope, "claude/plan.md", "Ship Friday.\n", Base::New).unwrap();
+        assert!(first.created && first.changed);
+        assert!(put(&home, scope, "claude/plan.md", "x\n", Base::New).is_err());
+        let stale = put(&home, scope, "claude/plan.md", "x\n", Base::Revision("abc"));
+        assert_eq!(stale.unwrap_err().kind(), crate::ErrorKind::Conflict);
+        let second = put(
+            &home,
+            scope,
+            "claude/plan.md",
+            "Ship the 18th.\n",
+            Base::Revision(&first.revision),
+        )
+        .unwrap();
+        assert!(!second.created && second.changed);
+        std::fs::write(home.project("demo").join("memory/claude/state.db"), "x").unwrap();
+        let listed = list(&home, scope).unwrap();
+        assert_eq!(listed.notes.len(), 1);
+        assert_eq!(listed.notes[0].path, "claude/plan.md");
+        assert_eq!(listed.notes[0].text, "Ship the 18th.\n");
+        assert_eq!(
+            read(&home, scope, "claude/plan.md").unwrap().revision,
+            second.revision
+        );
+    }
+
+    #[test]
+    fn a_note_stays_markdown_inside_its_memory_folder() {
+        let (_tmp, home) = home();
+        for bad in [
+            "../x.md",
+            "a/../../x.md",
+            ".hidden.md",
+            "plan.txt",
+            "/abs.md",
+            "a//b.md",
+        ] {
+            assert!(
+                put(&home, Scope::User, bad, "x", Base::Any).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(put(&home, Scope::Project("nope"), "a.md", "x", Base::Any).is_err());
+        #[cfg(unix)]
+        {
+            let outside = home.root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::create_dir_all(home.root.join("memory")).unwrap();
+            std::os::unix::fs::symlink(&outside, home.root.join("memory/linked")).unwrap();
+            let refused = put(&home, Scope::User, "linked/x.md", "x", Base::Any);
+            assert_eq!(refused.unwrap_err().kind(), crate::ErrorKind::Permission);
+            assert!(!outside.join("x.md").exists());
+            assert!(list(&home, Scope::User).unwrap().notes.is_empty());
+        }
+    }
+}
