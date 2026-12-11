@@ -406,6 +406,37 @@ impl Db {
             .map_err(sql)
     }
 
+    // The agent of a session that a person's own client named, as an MCP
+    // client names its session on every request after the first. Only the
+    // person who started the session may act as it, and only while its
+    // token lives.
+    pub fn seat_for(&self, by: &Actor, session: &str) -> Result<Option<Actor>> {
+        if by.agent.is_some() {
+            return Ok(None);
+        }
+        let at = now();
+        let live: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT s.person_id FROM sessions s JOIN tokens t ON t.session_id = s.id
+                 WHERE s.id = ?1 AND s.person_id = ?2 AND s.ended_at IS NULL
+                   AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?3)
+                 LIMIT 1",
+                params![session, by.person_id, at],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if live.is_none() {
+            return Ok(None);
+        }
+        Ok(self.live_seat(session, at)?.map(|seat| Actor {
+            person_id: by.person_id,
+            person: by.person.clone(),
+            agent: Some(seat),
+        }))
+    }
+
     // A person starts an agent session and gets its token, which lives for
     // the session's time and dies with the person's access. An agent cannot
     // start another session: its own token is not a person's.
@@ -657,6 +688,30 @@ mod tests {
         db.end_session(&agent, &session.id).unwrap();
         assert!(db.authenticate(&secret).unwrap().is_none());
         assert!(db.live_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_person_who_started_a_session_acts_as_it() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        db.add_person("Sam").unwrap();
+        let ana = db
+            .authenticate(&db.add_person_token("Ana", "").unwrap())
+            .unwrap()
+            .unwrap();
+        let sam = db
+            .authenticate(&db.add_person_token("Sam", "").unwrap())
+            .unwrap()
+            .unwrap();
+        let (session, secret) = session_for(&db, &ana);
+        let seat = db.seat_for(&ana, &session.id).unwrap().unwrap();
+        assert_eq!(seat.to_string(), "claude, started by Ana, on dev");
+        assert!(db.seat_for(&sam, &session.id).unwrap().is_none());
+        assert!(db.seat_for(&ana, "nope").unwrap().is_none());
+        let agent = db.authenticate(&secret).unwrap().unwrap();
+        assert!(db.seat_for(&agent, &session.id).unwrap().is_none());
+        db.end_session(&ana, &session.id).unwrap();
+        assert!(db.seat_for(&ana, &session.id).unwrap().is_none());
     }
 
     #[test]
