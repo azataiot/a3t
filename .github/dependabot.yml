@@ -1,0 +1,77 @@
+# Dependabot version updates. Alerts and security updates are switched on in
+# the repository settings; this file adds weekly version update PRs.
+# PR titles use conventional commit types so the PR title check passes and
+# release-please does not cut a release for a dependency bump on its own.
+version: 2
+
+updates:
+  # Rust crates for the whole workspace (Cargo.toml and Cargo.lock at the root).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  # The pinned toolchain in rust-toolchain.toml.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # Actions in .github/workflows, pinned by commit SHA with a version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      github-actions:
+        update-types: [minor, patch]
+
+  # The patch viewer bundle built by `just pierre-asset`.
+  - package-ecosystem: npm
+    directory: /apps/cli/pierre
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore
+      include: scope
+    ignore:
+      # Its version is in the committed asset's file names and route, so a
+      # bump needs `just pierre-asset` and a rename. Update it by hand.
+      - dependency-name: "@pierre/diffs"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+    groups:
+      pierre:
+        update-types: [minor, patch]
