@@ -1,19 +1,103 @@
 // The ag server's JSON API, for the CLI and agents. Each route answers as
 // the person or agent session that the request's token names.
+//
+// A write takes its token from the Authorization header only, never from a
+// browser's sign-in cookie, so a page on another site cannot write through
+// a browser that is signed in here.
 
-use super::{App, Viewer};
+use super::identity::ServerMode;
+use super::{App, Shared, Viewer};
+use ag_core::docs::{self, Base, Scope};
+use ag_core::server::Actor;
+use ag_core::server::db::{DEFAULT_AGENT_TTL, NewSession, Session};
+use ag_core::{ErrorKind, search};
 use axum::Json;
 use axum::Router;
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use serde::Serialize;
+use axum::routing::{delete, get, post};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub(super) const PREFIX: &str = "/api/v1";
+const SEARCH_LIMIT: usize = 50;
 
 pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
-    router.route(&format!("{PREFIX}/whoami"), get(whoami))
+    let at = |path: &str| format!("{PREFIX}{path}");
+    router
+        .route(&at("/whoami"), get(whoami))
+        .route(&at("/sessions"), post(start_session))
+        .route(&at("/sessions/{id}"), delete(end_session))
+        .route(&at("/projects"), get(projects))
+        .route(&at("/p/{project}/docs"), get(project_docs))
+        .route(&at("/u/docs"), get(user_docs))
+        .route(
+            &at("/p/{project}/docs/{doc}"),
+            get(read_project_doc).put(write_project_doc),
+        )
+        .route(&at("/u/docs/{doc}"), get(read_user_doc).put(write_user_doc))
+        .route(&at("/search"), get(find))
+}
+
+#[derive(Serialize)]
+struct Problem {
+    error: String,
+}
+
+pub(super) fn problem(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(Problem {
+            error: message.into(),
+        }),
+    )
+        .into_response()
+}
+
+fn failed(app: &App, e: &ag_core::Error) -> Response {
+    let status = match e.kind() {
+        ErrorKind::NotFound => StatusCode::NOT_FOUND,
+        ErrorKind::Conflict => StatusCode::CONFLICT,
+        ErrorKind::Invalid => StatusCode::BAD_REQUEST,
+        ErrorKind::Permission => StatusCode::FORBIDDEN,
+        ErrorKind::Other => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    problem(status, super::shown(&app.home, &e.to_string()))
+}
+
+async fn blocking<F>(work: F) -> Response
+where
+    F: FnOnce() -> Response + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|e| problem(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+// The actor of a request that may read.
+fn reader(viewer: Viewer) -> Result<Actor, Response> {
+    viewer
+        .0
+        .ok_or_else(|| problem(StatusCode::UNAUTHORIZED, "this request needs a token"))
+}
+
+// The actor of a request that may write: its token came in a header.
+fn writer(viewer: Viewer, headers: &HeaderMap) -> Result<Actor, Response> {
+    let actor = reader(viewer)?;
+    if !headers.contains_key(header::AUTHORIZATION) {
+        return Err(problem(
+            StatusCode::FORBIDDEN,
+            "a write through the API needs the token as a bearer header",
+        ));
+    }
+    Ok(actor)
+}
+
+fn mode(app: &App) -> Result<Arc<ServerMode>, Response> {
+    app.server
+        .clone()
+        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "this is not an ag server"))
 }
 
 #[derive(Serialize)]
@@ -29,8 +113,9 @@ struct Whoami {
 }
 
 async fn whoami(viewer: Viewer) -> Response {
-    let Some(actor) = viewer.0 else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
     };
     let seat = actor.agent.as_ref();
     Json(Whoami {
@@ -42,4 +127,434 @@ async fn whoami(viewer: Viewer) -> Response {
         author: actor.comment_author(),
     })
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct SessionRequest {
+    agent: String,
+    machine: String,
+    #[serde(default)]
+    harness_session: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    // Seconds the session's token lives.
+    #[serde(default)]
+    ttl: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SessionStarted {
+    session: String,
+    // Shown once: the server keeps only its digest.
+    token: String,
+    expires_at: i64,
+    actor: String,
+}
+
+#[derive(Serialize)]
+struct SessionView {
+    id: String,
+    person: String,
+    agent: String,
+    machine: String,
+    harness_session: Option<String>,
+    project: Option<String>,
+    started_at: i64,
+    ended_at: Option<i64>,
+}
+
+impl From<Session> for SessionView {
+    fn from(s: Session) -> Self {
+        SessionView {
+            id: s.id,
+            person: s.person,
+            agent: s.agent,
+            machine: s.machine,
+            harness_session: s.harness_session,
+            project: s.project,
+            started_at: s.started_at,
+            ended_at: s.ended_at,
+        }
+    }
+}
+
+// The actor and the server of a write request.
+fn writer_on(
+    app: &App,
+    viewer: Viewer,
+    headers: &HeaderMap,
+) -> Result<(Actor, Arc<ServerMode>), Response> {
+    Ok((writer(viewer, headers)?, mode(app)?))
+}
+
+// A person's token starts an agent session: the hook of an agent's session
+// asks for one, and the agent then writes with the session's own token.
+async fn start_session(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Json(input): Json<SessionRequest>,
+) -> Response {
+    let (actor, mode) = match writer_on(&app, viewer, &headers) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let new = NewSession {
+            agent: input.agent,
+            machine: input.machine,
+            harness_session: input.harness_session,
+            project: input.project,
+            ttl: input.ttl,
+        };
+        let ttl = new.ttl.unwrap_or(DEFAULT_AGENT_TTL);
+        let started = {
+            let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.start_session(&actor, &new).and_then(|(session, token)| {
+                db.record(&actor, "session.start", &session.id, None)?;
+                Ok((session, token))
+            })
+        };
+        match started {
+            Ok((session, token)) => (
+                StatusCode::CREATED,
+                Json(SessionStarted {
+                    expires_at: session.started_at + ttl,
+                    actor: format!(
+                        "{}, started by {}, on {}",
+                        session.agent, session.person, session.machine
+                    ),
+                    session: session.id,
+                    token,
+                }),
+            )
+                .into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+// `current` names the session of the token that asks.
+async fn end_session(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (actor, mode) = match writer_on(&app, viewer, &headers) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let id = if id == "current" {
+            match actor.session_id() {
+                Some(own) => own.to_string(),
+                None => {
+                    return problem(
+                        StatusCode::BAD_REQUEST,
+                        "a person's token has no current session: name the session",
+                    );
+                }
+            }
+        } else {
+            id
+        };
+        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+        let ended = db
+            .end_session(&actor, &id)
+            .and_then(|()| db.record(&actor, "session.end", &id, None))
+            .and_then(|()| db.session(&id));
+        match ended {
+            Ok(session) => Json(SessionView::from(session)).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+async fn projects(State(app): Shared, viewer: Viewer) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || match docs::projects(&app.home) {
+        Ok(names) => Json(names).into_response(),
+        Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct DocEntry {
+    name: String,
+    title: String,
+    kind: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DocList {
+    docs: Vec<DocEntry>,
+    // Entries the server could not read, so a short list is never taken
+    // for a whole one.
+    unreadable: Vec<String>,
+}
+
+async fn project_docs(State(app): Shared, viewer: Viewer, Path(project): Path<String>) -> Response {
+    list(app, viewer, Some(project)).await
+}
+
+async fn user_docs(State(app): Shared, viewer: Viewer) -> Response {
+    list(app, viewer, None).await
+}
+
+async fn list(app: Arc<App>, viewer: Viewer, project: Option<String>) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || {
+        let scope = scope_of(project.as_deref());
+        match docs::docs(&app.home, scope) {
+            Ok(listed) => Json(DocList {
+                docs: listed
+                    .items
+                    .into_iter()
+                    .map(|d| DocEntry {
+                        title: d.title(),
+                        kind: d.meta.get("kind").cloned(),
+                        status: d.meta.get("status").cloned(),
+                        name: d.name,
+                    })
+                    .collect(),
+                unreadable: listed
+                    .unreadable
+                    .iter()
+                    .map(|u| super::shown(&app.home, u))
+                    .collect(),
+            })
+            .into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+fn scope_of(project: Option<&str>) -> Scope<'_> {
+    match project {
+        Some(project) => Scope::Project(project),
+        None => Scope::User,
+    }
+}
+
+#[derive(Serialize)]
+struct DocText {
+    project: Option<String>,
+    name: String,
+    title: String,
+    // The SHA-256 of the text, which a write names to say what it read.
+    revision: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct DocPath {
+    project: String,
+    doc: String,
+}
+
+async fn read_project_doc(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(path): Path<DocPath>,
+) -> Response {
+    read(app, viewer, Some(path.project), path.doc).await
+}
+
+async fn read_user_doc(State(app): Shared, viewer: Viewer, Path(doc): Path<String>) -> Response {
+    read(app, viewer, None, doc).await
+}
+
+async fn read(app: Arc<App>, viewer: Viewer, project: Option<String>, name: String) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || {
+        let scope = scope_of(project.as_deref());
+        let found = docs::find(&app.home, scope, &name).and_then(|doc| {
+            let text = docs::read(&doc)?;
+            Ok((doc, text))
+        });
+        match found {
+            Ok((doc, text)) => {
+                let (project, name) = docs::stored_names(&app.home, &doc);
+                Json(DocText {
+                    project,
+                    name,
+                    title: doc.title(),
+                    revision: docs::revision(&text),
+                    text,
+                })
+                .into_response()
+            }
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct DocWrite {
+    text: String,
+    // The revision the writer read, or "new" for a doc that must not be
+    // there yet. Left out, the write replaces whatever is there.
+    #[serde(default)]
+    base: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DocWritten {
+    revision: String,
+    created: bool,
+    changed: bool,
+}
+
+async fn write_project_doc(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(path): Path<DocPath>,
+    Json(input): Json<DocWrite>,
+) -> Response {
+    write(app, viewer, headers, Some(path.project), path.doc, input).await
+}
+
+async fn write_user_doc(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(doc): Path<String>,
+    Json(input): Json<DocWrite>,
+) -> Response {
+    write(app, viewer, headers, None, doc, input).await
+}
+
+// One write at a time, so two writers who name the same revision cannot
+// both pass the check.
+static WRITE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+async fn write(
+    app: Arc<App>,
+    viewer: Viewer,
+    headers: HeaderMap,
+    project: Option<String>,
+    name: String,
+    input: DocWrite,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let scope = scope_of(project.as_deref());
+        let base = match input.base.as_deref() {
+            None => Base::Any,
+            Some("new") => Base::New,
+            Some(revision) => Base::Revision(revision),
+        };
+        let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        match docs::put(&app.home, scope, &name, &input.text, base) {
+            Ok(put) => {
+                if put.changed {
+                    let action = if put.created {
+                        "doc.create"
+                    } else {
+                        "doc.write"
+                    };
+                    app.wrote(&Viewer(Some(actor)), action, &put.doc.path);
+                }
+                let status = if put.created {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                };
+                (
+                    status,
+                    Json(DocWritten {
+                        revision: put.revision,
+                        created: put.created,
+                        changed: put.changed,
+                    }),
+                )
+                    .into_response()
+            }
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    kind: Option<String>,
+    // Finished docs too.
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Serialize)]
+struct Found {
+    project: Option<String>,
+    name: String,
+    title: String,
+    kind: String,
+    status: String,
+    url: String,
+    // The doc's words around the match, with each matched word in [ and ].
+    snippet: String,
+}
+
+async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuery>) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || {
+        let filter = search::Filter {
+            kind: query.kind,
+            disposition: None,
+            all: query.all,
+        };
+        let limit = query.limit.unwrap_or(20).clamp(1, SEARCH_LIMIT);
+        match search::search(&app.home, &query.q, limit, &filter) {
+            Ok(hits) => Json(
+                hits.into_iter()
+                    .map(|h| Found {
+                        snippet: h
+                            .snippet
+                            .iter()
+                            .map(|s| {
+                                if s.matched {
+                                    format!("[{}]", s.text)
+                                } else {
+                                    s.text.clone()
+                                }
+                            })
+                            .collect(),
+                        project: h.project,
+                        name: h.name,
+                        title: h.title,
+                        kind: h.kind,
+                        status: h.status,
+                        url: h.url,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
 }
