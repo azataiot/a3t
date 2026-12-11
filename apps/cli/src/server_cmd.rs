@@ -23,6 +23,15 @@ pub enum ServerAction {
         #[arg(long = "pages-host")]
         pages_host: Option<String>,
     },
+    /// Copy a machine's store and its vault's ciphertext into the server
+    Import {
+        /// The store to copy (default: A3T_HOME, or ~/.a3t)
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Take the store's version of files that differ on the server
+        #[arg(long)]
+        replace: bool,
+    },
     /// People who use this server, each with their own tokens
     Person {
         #[command(subcommand)]
@@ -97,6 +106,46 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 Some(server),
             )?;
             vec![]
+        }
+        ServerAction::Import { from, replace } => {
+            let from = match from {
+                Some(dir) => ag_core::Home {
+                    root: std::path::absolute(dir)?,
+                },
+                None => ag_core::Home::locate()?,
+            };
+            let report =
+                server::import::import(&server, &from, &server::import::Options { replace })?;
+            let mut lines = Vec::new();
+            if report.copied.is_empty() {
+                lines.push(format!(
+                    "nothing new to copy from {}: {} files already match",
+                    from.root.display(),
+                    report.same
+                ));
+            } else {
+                let counts: Vec<String> = report
+                    .copied
+                    .iter()
+                    .map(|(folder, n)| format!("{n} in {folder}"))
+                    .collect();
+                lines.push(format!(
+                    "copied from {}: {}",
+                    from.root.display(),
+                    counts.join(", ")
+                ));
+            }
+            if !report.skipped.is_empty() {
+                lines.push(format!(
+                    "left behind {} links or other entries that are not files: {}",
+                    report.skipped.len(),
+                    report.skipped.join(", ")
+                ));
+            }
+            if let Some(history) = report.history {
+                lines.push(format!("the store's history is kept at {history}"));
+            }
+            lines
         }
         ServerAction::Person { action } => {
             let db = server.open()?;
