@@ -46,6 +46,7 @@ uname -s -m
 |---|---|
 | `Darwin arm64` | the release archive `az-aarch64-apple-darwin.tar.gz` |
 | `Linux x86_64` | the release archive `az-x86_64-unknown-linux-gnu.tar.gz` |
+| `Linux aarch64` | the release archive `az-aarch64-unknown-linux-gnu.tar.gz` |
 | anything else | source |
 
 ## 2. Check the requirements
@@ -81,6 +82,12 @@ Linux, x86_64:
 
 ```bash
 d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-x86_64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+```
+
+Linux, arm64:
+
+```bash
+d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-aarch64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-aarch64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 ```
 
 If the checksum line does not say `OK`, stop and tell the user. If `curl` finds no release, install from source.

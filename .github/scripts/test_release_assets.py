@@ -1,5 +1,6 @@
 import importlib.util
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,6 +42,30 @@ class MakeLatest(unittest.TestCase):
 
     def test_older_release_is_not_latest(self):
         self.assertFalse(release_assets.make_latest("v0.5.1", "v0.6.0"))
+
+
+class Archives(unittest.TestCase):
+    def test_every_release_target_has_an_archive(self):
+        self.assertEqual(sorted(release_assets.ARCHIVES), [
+            "az-aarch64-apple-darwin.tar.gz",
+            "az-aarch64-unknown-linux-gnu.tar.gz",
+            "az-x86_64-unknown-linux-gnu.tar.gz",
+        ])
+
+    def test_checksum_file_lists_every_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            for name in release_assets.ARCHIVES:
+                (directory / name).write_bytes(name.encode())
+            lines = release_assets.checksums(directory).decode().splitlines()
+        self.assertEqual([line.split("  ")[1] for line in lines],
+                         list(release_assets.ARCHIVES))
+
+    def test_release_without_the_linux_arm64_archive_is_refused(self):
+        names = [n for n in release_assets.ARCHIVES if "aarch64-unknown-linux" not in n]
+        info = {"assets": [{"name": n} for n in (*names, "az_1.2.3_checksums.txt")]}
+        with self.assertRaises(ValueError):
+            release_assets.verify_assets("v1.2.3", info, "az_1.2.3_checksums.txt", None)
 
 
 if __name__ == "__main__":

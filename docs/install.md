@@ -4,7 +4,7 @@
 
 a3t needs these things:
 
-- macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64.
+- macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64 and arm64.
 - `git`, for every command that reads or syncs the store.
 - `ssh-keygen` from OpenSSH, for the secrets. It makes the signing key of a machine.
 - `curl` and `tar`, for the release install. `az update` needs only `tar`.
@@ -22,6 +22,7 @@ Each release has one archive per platform and one checksum file:
 |---|---|
 | macOS, Apple silicon | `az-aarch64-apple-darwin.tar.gz` |
 | Linux, x86_64 | `az-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, arm64 | `az-aarch64-unknown-linux-gnu.tar.gz` |
 
 Download the archive of your platform from the [Releases page](https://github.com/azataiot/a3t/releases), or use `curl`. The checksum file names the version, so the first line reads the tag of the latest release. On macOS:
 
@@ -36,7 +37,7 @@ mkdir -p ~/.local/bin && mv az ~/.local/bin/az && \
 az --version
 ```
 
-On Linux:
+On Linux, x86_64:
 
 ```bash
 tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && \
@@ -49,6 +50,19 @@ mkdir -p ~/.local/bin && mv az ~/.local/bin/az && \
 az --version
 ```
 
+On Linux, arm64:
+
+```bash
+tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && \
+base=https://github.com/azataiot/a3t/releases/download/$tag && \
+curl -fsSLO "$base/az-aarch64-unknown-linux-gnu.tar.gz" && \
+curl -fsSLO "$base/az_${tag#v}_checksums.txt" && \
+sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && \
+tar -xzf az-aarch64-unknown-linux-gnu.tar.gz && \
+mkdir -p ~/.local/bin && mv az ~/.local/bin/az && \
+az --version
+```
+
 Each step runs only when the one before it worked, so a failed download stops before the checksum. The checksum line must say `OK`. For a fixed release, set `tag=v0.7.1` and run the block from its second line.
 
 With `gh`, the download is one line. On macOS:
@@ -57,7 +71,7 @@ With `gh`, the download is one line. On macOS:
 gh release download --repo azataiot/a3t --pattern 'az-aarch64-apple-darwin.tar.gz' --pattern 'az_*_checksums.txt'
 ```
 
-On Linux, the pattern is `az-x86_64-unknown-linux-gnu.tar.gz`. Then examine the checksum and install as above.
+On Linux, the pattern is the archive of your platform from the table above. Then examine the checksum and install as above.
 
 The archive holds one file, `az`. Put it in a folder on your `PATH`, because the agent hooks call `az` by name.
 
