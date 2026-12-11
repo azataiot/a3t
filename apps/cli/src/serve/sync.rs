@@ -238,6 +238,10 @@ pub(super) async fn again_after_a_miss(
 // `ag sync` on another machine sends this after a push, and does not wait.
 // A request from a page of another site carries that site's Origin.
 pub(super) async fn sync_signal(State(app): Shared, headers: HeaderMap) -> Response {
+    // An ag server is the source of truth and syncs with no one.
+    if app.server.is_some() {
+        return app.fail(StatusCode::NOT_FOUND, "an ag server does not sync");
+    }
     if headers.contains_key("origin") && !same_origin(&headers, &app.listen) {
         return app.fail(StatusCode::FORBIDDEN, "sync signal from another site");
     }

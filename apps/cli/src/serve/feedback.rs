@@ -1,4 +1,4 @@
-use super::{Shared, blocking, home_crumb, render, same_origin, shown};
+use super::{Shared, Viewer, blocking, home_crumb, render, same_origin, shown};
 use crate::view::{Crumb, Layout};
 use ag_core::{ErrorKind, comments, ui_feedback};
 use askama::Template;
@@ -43,6 +43,7 @@ struct Saved {
 
 pub(super) async fn save(
     State(app): Shared,
+    viewer: Viewer,
     headers: HeaderMap,
     Form(note): Form<Note>,
 ) -> Response {
@@ -54,9 +55,11 @@ pub(super) async fn save(
             .into_response();
     }
     blocking(move || {
-        match ui_feedback::save(&app.home, &note.id, &app.owner, &note.body, note.target) {
+        let author = app.author(&viewer);
+        match ui_feedback::save(&app.home, &note.id, &author, &note.body, note.target) {
             Ok(id) => {
-                app.sync.trigger();
+                let queue = app.home.user().join("docs").join(ui_feedback::NAME);
+                app.wrote(&viewer, "ui-feedback.add", &queue);
                 (StatusCode::CREATED, Json(Saved { id })).into_response()
             }
             Err(e) => {

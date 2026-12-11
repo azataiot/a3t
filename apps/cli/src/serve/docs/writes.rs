@@ -1,5 +1,5 @@
 use super::{DocCommentPath, DocPath};
-use crate::serve::{App, Shared, blocking, fail, same_origin};
+use crate::serve::{App, Shared, Viewer, blocking, fail, same_origin};
 use ag_core::docs::Scope;
 use ag_core::{comments, docs};
 use axum::extract::{Form, Path, State};
@@ -50,16 +50,29 @@ struct SendForm {
 
 pub(super) async fn comment(
     State(app): Shared,
+    viewer: Viewer,
     Path(path): Path<DocPath>,
     headers: HeaderMap,
     Form(input): Form<NewComment>,
 ) -> Response {
     let back = path.back();
-    blocking(move || add_comment(&app, path.scope(), &path.doc, &headers, &input, &back)).await
+    blocking(move || {
+        add_comment(
+            &app,
+            &viewer,
+            path.scope(),
+            &path.doc,
+            &headers,
+            &input,
+            &back,
+        )
+    })
+    .await
 }
 
 fn add_comment(
     app: &App,
+    viewer: &Viewer,
     scope: Scope,
     name: &str,
     headers: &HeaderMap,
@@ -92,29 +105,42 @@ fn add_comment(
     if let Err(e) = comments::add_anchored(
         &found.comments_dir(),
         &id,
-        &app.owner,
+        &app.author(viewer),
         &input.quote,
         &input.body,
         anchor,
     ) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
-    app.sync.trigger();
+    app.wrote(viewer, "comment.add", &found.comments_dir());
     Redirect::to(&format!("{back}#{id}")).into_response()
 }
 
 pub(super) async fn reply_comment(
     State(app): Shared,
+    viewer: Viewer,
     Path(path): Path<DocPath>,
     headers: HeaderMap,
     Form(input): Form<ReplyForm>,
 ) -> Response {
     let back = path.back();
-    blocking(move || handle_reply(&app, path.scope(), &path.doc, &headers, &input, &back)).await
+    blocking(move || {
+        handle_reply(
+            &app,
+            &viewer,
+            path.scope(),
+            &path.doc,
+            &headers,
+            &input,
+            &back,
+        )
+    })
+    .await
 }
 
 fn handle_reply(
     app: &App,
+    viewer: &Viewer,
     scope: Scope,
     name: &str,
     headers: &HeaderMap,
@@ -149,43 +175,32 @@ fn handle_reply(
     if let Err(e) = comments::reply(
         &found.comments_dir(),
         &input.to,
-        &app.owner,
+        &app.author(viewer),
         None,
         status,
         body,
     ) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
-    app.sync.trigger();
+    app.wrote(viewer, "comment.reply", &found.comments_dir());
     Redirect::to(&format!("{back}#{}", input.to)).into_response()
 }
 
 pub(super) async fn edit_comment(
     State(app): Shared,
+    viewer: Viewer,
     Path(path): Path<DocCommentPath>,
     headers: HeaderMap,
     Form(input): Form<EditForm>,
 ) -> Response {
     let back = path.back();
-    blocking(move || {
-        handle_edit(
-            &app,
-            path.scope(),
-            &path.doc,
-            &path.id,
-            &headers,
-            &input.body,
-            &back,
-        )
-    })
-    .await
+    blocking(move || handle_edit(&app, &viewer, &path, &headers, &input.body, &back)).await
 }
 
 fn handle_edit(
     app: &App,
-    scope: Scope,
-    name: &str,
-    id: &str,
+    viewer: &Viewer,
+    path: &DocCommentPath,
     headers: &HeaderMap,
     body: &str,
     back: &str,
@@ -196,28 +211,42 @@ fn handle_edit(
             "edits come only from this site's own pages",
         );
     }
+    let (scope, name, id) = (path.scope(), path.doc.as_str(), path.id.as_str());
     let found = match docs::find(&app.home, scope, name) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    if let Err(e) = comments::edit(&found.comments_dir(), id, &app.owner, body) {
+    if let Err(e) = comments::edit(&found.comments_dir(), id, &app.author(viewer), body) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
-    app.sync.trigger();
+    app.wrote(viewer, "comment.edit", &found.comments_dir());
     Redirect::to(&format!("{back}#{id}")).into_response()
 }
 
 pub(super) async fn delete_comment(
     State(app): Shared,
+    viewer: Viewer,
     Path(path): Path<DocCommentPath>,
     headers: HeaderMap,
 ) -> Response {
     let back = path.back();
-    blocking(move || handle_delete(&app, path.scope(), &path.doc, &path.id, &headers, &back)).await
+    blocking(move || {
+        handle_delete(
+            &app,
+            &viewer,
+            path.scope(),
+            &path.doc,
+            &path.id,
+            &headers,
+            &back,
+        )
+    })
+    .await
 }
 
 fn handle_delete(
     app: &App,
+    viewer: &Viewer,
     scope: Scope,
     name: &str,
     id: &str,
@@ -234,25 +263,38 @@ fn handle_delete(
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    if let Err(e) = comments::delete(&found.comments_dir(), id, &app.owner) {
+    if let Err(e) = comments::delete(&found.comments_dir(), id, &app.author(viewer)) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
-    app.sync.trigger();
+    app.wrote(viewer, "comment.delete", &found.comments_dir());
     Redirect::to(&format!("{back}#a3t_comments")).into_response()
 }
 
 pub(super) async fn answer_question(
     State(app): Shared,
+    viewer: Viewer,
     Path(path): Path<DocPath>,
     headers: HeaderMap,
     body: String,
 ) -> Response {
     let back = path.back();
-    blocking(move || handle_question(&app, path.scope(), &path.doc, &headers, &body, &back)).await
+    blocking(move || {
+        handle_question(
+            &app,
+            &viewer,
+            path.scope(),
+            &path.doc,
+            &headers,
+            &body,
+            &back,
+        )
+    })
+    .await
 }
 
 fn handle_question(
     app: &App,
+    viewer: &Viewer,
     scope: Scope,
     name: &str,
     headers: &HeaderMap,
@@ -340,7 +382,7 @@ fn handle_question(
     }) && let Err(e) = comments::answer_question_with_custom(
         &found.comments_dir(),
         &question,
-        &app.owner,
+        &app.author(viewer),
         choices,
         custom_choice,
         &note,
@@ -357,7 +399,7 @@ fn handle_question(
                 |q| format!("a3t_question-{}", q.key),
             )
     };
-    app.sync.trigger();
+    app.wrote(viewer, "question.answer", &found.comments_dir());
     Redirect::to(&format!("{back}#{target}")).into_response()
 }
 
@@ -375,17 +417,30 @@ fn parse_send_form(body: &str) -> SendForm {
 
 pub(super) async fn send(
     State(app): Shared,
+    viewer: Viewer,
     Path(path): Path<DocPath>,
     headers: HeaderMap,
     body: String,
 ) -> Response {
     let back = path.back();
     let input = parse_send_form(&body);
-    blocking(move || send_round(&app, path.scope(), &path.doc, &headers, &input, &back)).await
+    blocking(move || {
+        send_round(
+            &app,
+            &viewer,
+            path.scope(),
+            &path.doc,
+            &headers,
+            &input,
+            &back,
+        )
+    })
+    .await
 }
 
 fn send_round(
     app: &App,
+    viewer: &Viewer,
     scope: Scope,
     name: &str,
     headers: &HeaderMap,
@@ -410,7 +465,7 @@ fn send_round(
     let sent = docs::blob(&app.home, &found).and_then(|blob| {
         let id = comments::send_verdict(
             &found.comments_dir(),
-            &app.owner,
+            &app.author(viewer),
             &blob,
             verdict,
             &input.note,
@@ -423,6 +478,6 @@ fn send_round(
     if let Err(e) = sent {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
-    app.sync.trigger();
+    app.wrote(viewer, "review.round", &found.comments_dir());
     Redirect::to(&format!("{back}#a3t_comments")).into_response()
 }
