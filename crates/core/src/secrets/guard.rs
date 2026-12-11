@@ -72,9 +72,10 @@ const MAX_SYMLINK_HOPS: usize = 40;
 // Commands nest (`sh -c '...'`, `$(...)`); deeper than this is not unpacked.
 const MAX_NESTING: usize = 8;
 const MAX_ALTERNATIVES: usize = 64;
-// Directory entries read while expanding patterns, per hook call. Running out
-// refuses the call.
-const WALK_BUDGET: usize = 20_000;
+// Directory entries read while expanding the patterns of one word (or one
+// `cd` target). Running out refuses the call: past it the guard cannot tell
+// where the pattern leads.
+const WALK_BUDGET: usize = 100_000;
 // Directories a command may `cd` into; more than this refuses the call.
 const MAX_BASES: usize = 256;
 const MAX_DIR_MATCHES: usize = 16;
@@ -149,25 +150,45 @@ fn expand_tilde(word: &str, home: Option<&Path>) -> Option<PathBuf> {
     })
 }
 
-// True when the path, with every link in it followed, lies in the key folder
-// or in a run folder. Compared without case, to fail closed on a
-// case-insensitive file system.
-fn path_is_secret(path: &Path, config: &Path) -> bool {
-    let Some(real) = resolve_with_ancestor(path) else {
-        return false;
-    };
-    let real = real.to_string_lossy().to_lowercase();
-    let config = config.to_string_lossy().to_lowercase();
-    let config = config.trim_end_matches('/');
-    let prefix = run_dir_prefix().to_lowercase();
-    real == config
-        || real.starts_with(&format!("{config}/"))
-        || real.split('/').any(|c| c.starts_with(&prefix))
+// The key folder (with every link followed) and the run folder prefix,
+// lowercased once. Paths are compared with them without case, to fail closed
+// on a case-insensitive file system.
+struct Secret {
+    folder: String,
+    inside: String,
+    run_prefix: String,
 }
 
-fn resolves_to_secret(path: &str, cwd: &Path, config: &Path, home: Option<&Path>) -> bool {
+impl Secret {
+    fn new(config: &Path) -> Secret {
+        let folder = config
+            .to_string_lossy()
+            .to_lowercase()
+            .trim_end_matches('/')
+            .to_string();
+        Secret {
+            inside: format!("{folder}/"),
+            folder,
+            run_prefix: run_dir_prefix().to_lowercase(),
+        }
+    }
+
+    // True when the path, with every link in it followed, lies in the key
+    // folder or in a run folder.
+    fn holds(&self, path: &Path) -> bool {
+        let Some(real) = resolve_with_ancestor(path) else {
+            return false;
+        };
+        let real = real.to_string_lossy().to_lowercase();
+        real == self.folder
+            || real.starts_with(&self.inside)
+            || real.split('/').any(|c| c.starts_with(&self.run_prefix))
+    }
+}
+
+fn resolves_to_secret(path: &str, cwd: &Path, secret: &Secret, home: Option<&Path>) -> bool {
     match expand_tilde(path, home) {
-        Some(path) => path_is_secret(&cwd.join(path), config),
+        Some(path) => secret.holds(&cwd.join(path)),
         None => false,
     }
 }
@@ -472,6 +493,11 @@ fn bracket_class(p: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
 // a leading dot, which fails closed.
 fn glob_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    glob_match_chars(&p, name)
+}
+
+// As glob_match, with the pattern already lowercased and split into chars.
+fn glob_match_chars(p: &[char], name: &str) -> bool {
     let n: Vec<char> = name.to_lowercase().chars().collect();
     let (mut pi, mut ni) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -484,7 +510,7 @@ fn glob_match(pattern: &str, name: &str) -> bool {
                     continue;
                 }
                 '?' => Some(pi + 1),
-                '[' => match bracket_class(&p, pi, n[ni]) {
+                '[' => match bracket_class(p, pi, n[ni]) {
                     Some((true, next)) => Some(next),
                     Some((false, _)) => None,
                     None => (n[ni] == '[').then_some(pi + 1),
@@ -547,8 +573,7 @@ fn could_reach(pattern: &[String], key: &[String]) -> bool {
 }
 
 struct Scope {
-    // The key folder with every link followed.
-    config: PathBuf,
+    secret: Secret,
     // The key folder's components, as configured and as resolved.
     keys: Vec<Vec<String>>,
     home: Option<PathBuf>,
@@ -564,7 +589,7 @@ impl Scope {
             keys.push(lexical(&resolved));
         }
         Scope {
-            config: resolved,
+            secret: Secret::new(&resolved),
             keys,
             home: home.map(Path::to_path_buf),
             needles: needles(config, home),
@@ -619,11 +644,12 @@ impl Scope {
         let Ok(entries) = std::fs::read_dir(&cur) else {
             return false;
         };
+        let pattern: Vec<char> = first.to_lowercase().chars().collect();
         for entry in entries.flatten() {
             if !self.spend() {
                 return true;
             }
-            if glob_match(first, &entry.file_name().to_string_lossy())
+            if glob_match_chars(&pattern, &entry.file_name().to_string_lossy())
                 && self.walk(entry.path(), rest, visit)
             {
                 return true;
@@ -642,9 +668,9 @@ impl Scope {
             if self.keys.iter().any(|key| could_reach(&lex, key)) {
                 return true;
             }
-            let config = &self.config;
+            let secret = &self.secret;
             if self.walk(PathBuf::new(), &raw_components(&full), &mut |p| {
-                path_is_secret(p, config)
+                secret.holds(p)
             }) {
                 return true;
             }
@@ -655,22 +681,31 @@ impl Scope {
         false
     }
 
+    // Each word gets the full budget, so one large folder does not use up
+    // what the next word needs.
     fn word_names_secret(&self, word: &str, bases: &[PathBuf]) -> bool {
+        self.budget.set(WALK_BUDGET);
         brace_alternatives(word).iter().any(|alt| {
             names_needle(alt, &self.needles)
                 || if has_glob(alt) {
                     self.pattern_names_secret(alt, bases)
                 } else {
                     bases.iter().any(|base| {
-                        resolves_to_secret(alt, base, &self.config, self.home.as_deref())
+                        resolves_to_secret(alt, base, &self.secret, self.home.as_deref())
                     })
                 }
         })
     }
 
     // The folders a word in the command may be read from: the working folder,
-    // home after a bare `cd`, and every folder a `cd`, `pushd` or `-C` names,
-    // each joined to the folders before it. None when there are too many.
+    // and every folder a `cd`, `pushd` or `-C` names, each joined to the
+    // folders before it. The words come without `;`, `&&` and the like, so a
+    // bare `cd` (which goes home) cannot be told from one with a target, nor
+    // a `cd` command from a `cd` argument: home is added after every `cd` or
+    // `pushd`, and the next word that is not an option is taken as its
+    // target. Both only add folders, so they can refuse more, never less.
+    // None when there are too many folders, or a pattern target runs out of
+    // budget.
     fn bases(&self, words: &[String], cwd: &Path) -> Option<Vec<PathBuf>> {
         let mut all = vec![cwd.to_path_buf()];
         let mut current = vec![cwd.to_path_buf()];
@@ -692,6 +727,7 @@ impl Scope {
                 from.push(cwd.to_path_buf());
             }
             let mut next = Vec::new();
+            self.budget.set(WALK_BUDGET);
             for alt in brace_alternatives(target) {
                 let Some(path) = expand_tilde(&alt, self.home.as_deref()) else {
                     continue;
@@ -731,7 +767,9 @@ impl Scope {
             return true;
         };
         split_words(text, &mut words);
-        words.iter().any(|w| self.word_names_secret(w, &bases)) || self.spent()
+        words
+            .iter()
+            .any(|w| self.word_names_secret(w, &bases) || self.spent())
     }
 }
 
@@ -754,7 +792,7 @@ fn names_secret(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -
             if let Some(path) = tool_input.get(field).and_then(Value::as_str) {
                 saw_path = true;
                 if names_needle(path, &scope.needles)
-                    || resolves_to_secret(path, cwd, &scope.config, scope.home.as_deref())
+                    || resolves_to_secret(path, cwd, &scope.secret, scope.home.as_deref())
                 {
                     return true;
                 }
@@ -812,7 +850,7 @@ pub fn decide(input: &str, process_cwd: &Path) -> Result<Verdict> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Scope, brace_alternatives, glob_match, home_tilde_needle, names_secret,
+        Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, names_secret,
         resolve_with_ancestor, resolves_to_secret,
     };
     use std::path::{Path, PathBuf};
@@ -847,13 +885,13 @@ mod tests {
         assert!(resolves_to_secret(
             "~",
             Path::new("/"),
-            &home_real,
+            &Secret::new(&home_real),
             Some(&home)
         ));
         assert!(!resolves_to_secret(
             "~",
             Path::new("/"),
-            &home_real.join(".config/a3t-unlikely-subdir"),
+            &Secret::new(&home_real.join(".config/a3t-unlikely-subdir")),
             Some(&home)
         ));
     }
@@ -882,7 +920,7 @@ mod tests {
             std::env::temp_dir().join(format!("a3t-guard-test-{}", crate::fs_util::unique_tag()));
         let config = root.join("config");
         std::fs::create_dir_all(&config).unwrap();
-        let config_real = std::fs::canonicalize(&config).unwrap();
+        let config_real = Secret::new(&std::fs::canonicalize(&config).unwrap());
 
         let dangling = root.join("sneaky-link");
         std::os::unix::fs::symlink(config.join("future-key"), &dangling).unwrap();
@@ -986,8 +1024,6 @@ mod tests {
             "cwd": f.work,
             "tool_input": {"command": command},
         });
-        // Each case gets a fresh budget, as each hook call does.
-        f.scope.budget.set(super::WALK_BUDGET);
         names_secret(&event.to_string(), Some(&event), &f.work, &f.scope)
     }
 
