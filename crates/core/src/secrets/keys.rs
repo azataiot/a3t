@@ -204,18 +204,36 @@ pub fn identity_line() -> String {
     };
     match (slot.find(), file.exists()) {
         (Ok(Some(_)), false) => format!("machine key: in {}", slot.describe()),
-        (Ok(Some(_)), true) => format!(
-            "machine key: in {}, and a file at {} too. Run `az key init` to sort them out",
-            slot.describe(),
-            file.display()
-        ),
+        (Ok(Some(stored)), true) => {
+            let same = std::fs::read_to_string(&file)
+                .map(Zeroizing::new)
+                .is_ok_and(|text| text.trim() == stored.trim());
+            if same {
+                format!(
+                    "machine key: in {}, and the same key is still a file at {}. Run `az key init` to delete the file",
+                    slot.describe(),
+                    file.display()
+                )
+            } else {
+                format!(
+                    "machine key: in {}, and a different key is a file at {}. Keep the key whose public key is in vault/recipients, and delete the other",
+                    slot.describe(),
+                    file.display()
+                )
+            }
+        }
         (Ok(None), true) => format!(
             "machine key: a file at {}. Run `az key init` to move it into {}",
             file.display(),
             slot.describe()
         ),
         (Ok(None), false) => "machine key: none, run `az key init`".to_string(),
-        (Err(e), _) => format!("machine key: cannot read {}: {e}", slot.describe()),
+        (Err(e), true) => format!(
+            "machine key: cannot read {}: {e}. Commands use the file at {} until it can be read",
+            slot.describe(),
+            file.display()
+        ),
+        (Err(e), false) => format!("machine key: cannot read {}: {e}", slot.describe()),
     }
 }
 
@@ -260,8 +278,13 @@ pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
         None => {}
         Some(slot) if path.exists() => report.push(migrate_identity(&slot, &path)?),
         Some(slot) if slot.find()?.is_none() => {
-            slot.store_checked(Identity::generate().to_string().expose_secret())?;
-            report.push(format!("key created in {}", slot.describe()));
+            match slot.store_checked(Identity::generate().to_string().expose_secret()) {
+                Ok(()) => report.push(format!("key created in {}", slot.describe())),
+                // Another az stored its key between the check and the add.
+                // The keychain keeps one item per account, so use that key.
+                Err(_) if slot.find()?.is_some() => {}
+                Err(e) => return Err(e),
+            }
         }
         Some(_) => {}
     }

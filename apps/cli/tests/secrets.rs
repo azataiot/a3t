@@ -2840,7 +2840,7 @@ fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
     );
 
     let doctor = stdout(&s.az("east", &east, &["doctor"]));
-    assert!(doctor.contains("and a file at"), "{doctor}");
+    assert!(doctor.contains("a different key is a file at"), "{doctor}");
 }
 
 #[test]
@@ -2849,6 +2849,11 @@ fn key_init_removes_a_file_that_repeats_the_keychain_key() {
     s.machine("east");
     let stored = std::fs::read_to_string(s.identity_file("east")).unwrap();
     let file = write_key_file(&s, "east", stored.trim());
+    let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains("the same key is still a file at"),
+        "{doctor}"
+    );
 
     let out = s.az("east", &s.root, &["key", "init"]);
     assert_ok(&out);
@@ -2882,4 +2887,22 @@ fn without_a_keychain_the_machine_key_stays_a_file() {
 
     let doctor = stdout(&no_keychain(&["doctor"]));
     assert!(doctor.contains("as there is no keychain here"), "{doctor}");
+}
+
+#[test]
+fn an_unreadable_keychain_falls_back_to_a_key_file_that_is_still_there() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
+    let slot = s.identity_file("east");
+    let key = std::fs::read_to_string(&slot).unwrap();
+    std::fs::remove_file(&slot).unwrap();
+    write_key_file(&s, "east", key.trim());
+    // A folder in place of the stand-in makes every read of it fail, as a
+    // locked keychain does.
+    std::fs::create_dir(&slot).unwrap();
+
+    assert_eq!(run_print(&s, "east", &east, &[], "API_KEY"), SECRET);
+    let doctor = stdout(&s.az("east", &east, &["doctor"]));
+    assert!(doctor.contains("Commands use the file at"), "{doctor}");
 }
