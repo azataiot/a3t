@@ -1,0 +1,701 @@
+// The records of the ag server: people, their tokens, agent sessions and the
+// log of every write. Documents, comments and memory stay as files in the
+// store folders beside it; this file holds only who did what.
+
+use super::actor::{self, Actor, AgentSeat};
+use super::token::{self, Kind};
+use crate::{Error, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const FILE: &str = "server.sqlite";
+const VERSION: i64 = 1;
+
+// The longest an agent session token lives, and the default.
+pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
+pub const DEFAULT_AGENT_TTL: i64 = 24 * 60 * 60;
+
+const SCHEMA: &str = "
+CREATE TABLE people (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    agent TEXT NOT NULL,
+    machine TEXT NOT NULL,
+    harness_session TEXT,
+    project TEXT,
+    started_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    ended_at INTEGER
+);
+CREATE TABLE tokens (
+    id INTEGER PRIMARY KEY,
+    hash BLOB NOT NULL UNIQUE,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    revoked_at INTEGER
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    commit_id TEXT
+);
+CREATE INDEX sessions_person ON sessions(person_id);
+CREATE INDEX events_at ON events(at);
+";
+
+pub struct Db {
+    conn: Connection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenInfo {
+    pub id: i64,
+    pub person: String,
+    pub label: String,
+    pub session: Option<String>,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub id: String,
+    pub person: String,
+    pub agent: String,
+    pub machine: String,
+    pub harness_session: Option<String>,
+    pub project: Option<String>,
+    pub started_at: i64,
+    pub last_seen_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+// What an agent's hook tells the server when its session starts.
+#[derive(Debug, Clone, Default)]
+pub struct NewSession {
+    pub agent: String,
+    pub machine: String,
+    pub harness_session: Option<String>,
+    pub project: Option<String>,
+    pub ttl: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub id: i64,
+    pub at: i64,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub commit_id: Option<String>,
+}
+
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn sql(e: rusqlite::Error) -> Error {
+    Error::new(format!("server database: {e}"))
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db> {
+        let conn = Connection::open(path).map_err(sql)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(sql)?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(sql)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(sql)?;
+        let db = Db { conn };
+        db.migrate()?;
+        restrict(path);
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    fn in_memory() -> Db {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let db = Db { conn };
+        db.migrate().unwrap();
+        db
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(sql)?;
+        match version {
+            0 => {
+                self.conn.execute_batch(SCHEMA).map_err(sql)?;
+                self.conn
+                    .pragma_update(None, "user_version", VERSION)
+                    .map_err(sql)?;
+                Ok(())
+            }
+            VERSION => Ok(()),
+            newer => Err(Error::new(format!(
+                "the server database is at version {newer}, newer than this ag knows ({VERSION}): update ag"
+            ))),
+        }
+    }
+
+    pub fn add_person(&self, name: &str) -> Result<Person> {
+        actor::check_person_name(name)?;
+        let at = now();
+        let existing: Option<(i64, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT id, removed_at FROM people WHERE name = ?1",
+                [name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sql)?;
+        match existing {
+            Some((_, None)) => Err(Error::conflict(format!("{name} is already a person here"))),
+            Some((id, Some(_))) => {
+                self.conn
+                    .execute(
+                        "UPDATE people SET removed_at = NULL, name = ?2 WHERE id = ?1",
+                        params![id, name],
+                    )
+                    .map_err(sql)?;
+                self.person(name)
+            }
+            None => {
+                self.conn
+                    .execute(
+                        "INSERT INTO people (name, created_at) VALUES (?1, ?2)",
+                        params![name, at],
+                    )
+                    .map_err(sql)?;
+                self.person(name)
+            }
+        }
+    }
+
+    pub fn person(&self, name: &str) -> Result<Person> {
+        self.conn
+            .query_row(
+                "SELECT id, name, created_at FROM people WHERE name = ?1 AND removed_at IS NULL",
+                [name],
+                |row| {
+                    Ok(Person {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)?
+            .ok_or_else(|| Error::not_found(format!("no person named {name} on this server")))
+    }
+
+    pub fn people(&self) -> Result<Vec<Person>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, created_at FROM people WHERE removed_at IS NULL ORDER BY name",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Person {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    // Removing a person revokes every token they hold and every agent
+    // session they started. Their past writes keep their name.
+    pub fn remove_person(&self, name: &str) -> Result<()> {
+        let person = self.person(name)?;
+        let at = now();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE people SET removed_at = ?2 WHERE id = ?1",
+            params![person.id, at],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "UPDATE tokens SET revoked_at = ?2 WHERE person_id = ?1 AND revoked_at IS NULL",
+            params![person.id, at],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "UPDATE sessions SET ended_at = ?2 WHERE person_id = ?1 AND ended_at IS NULL",
+            params![person.id, at],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    // A new token for a person, shown to the caller once.
+    pub fn add_person_token(&self, name: &str, label: &str) -> Result<String> {
+        let person = self.person(name)?;
+        let secret = token::generate(Kind::Person)?;
+        self.conn
+            .execute(
+                "INSERT INTO tokens (hash, person_id, label, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![token::digest(&secret).as_slice(), person.id, label, now()],
+            )
+            .map_err(sql)?;
+        Ok(secret)
+    }
+
+    pub fn tokens(&self) -> Result<Vec<TokenInfo>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT t.id, p.name, t.label, t.session_id, t.created_at, t.expires_at, t.revoked_at
+                 FROM tokens t JOIN people p ON p.id = t.person_id ORDER BY t.id",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(TokenInfo {
+                    id: row.get(0)?,
+                    person: row.get(1)?,
+                    label: row.get(2)?,
+                    session: row.get(3)?,
+                    created_at: row.get(4)?,
+                    expires_at: row.get(5)?,
+                    revoked: row.get::<_, Option<i64>>(6)?.is_some(),
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    pub fn revoke_token(&self, id: i64) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE tokens SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+                params![id, now()],
+            )
+            .map_err(sql)?;
+        if changed == 0 {
+            return Err(Error::not_found(format!("no live token {id}")));
+        }
+        Ok(())
+    }
+
+    // The actor a token stands for, or None when it is unknown, revoked or
+    // past its time. A live agent token also marks its session as seen.
+    pub fn authenticate(&self, secret: &str) -> Result<Option<Actor>> {
+        let Some(kind) = token::kind_of(secret) else {
+            return Ok(None);
+        };
+        let at = now();
+        let row: Option<(i64, String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT p.id, p.name, t.session_id FROM tokens t JOIN people p ON p.id = t.person_id
+                 WHERE t.hash = ?1 AND t.revoked_at IS NULL AND p.removed_at IS NULL
+                   AND (t.expires_at IS NULL OR t.expires_at > ?2)",
+                params![token::digest(secret).as_slice(), at],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(sql)?;
+        let Some((person_id, person, session)) = row else {
+            return Ok(None);
+        };
+        match (kind, session) {
+            (Kind::Person, None) => Ok(Some(Actor::person(person_id, &person))),
+            (Kind::Agent, Some(session)) => {
+                let seat = self.live_seat(&session, at)?;
+                Ok(seat.map(|seat| Actor {
+                    person_id,
+                    person,
+                    agent: Some(seat),
+                }))
+            }
+            // A token whose prefix does not match how it was made is refused.
+            _ => Ok(None),
+        }
+    }
+
+    fn live_seat(&self, session: &str, at: i64) -> Result<Option<AgentSeat>> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+                params![session, at],
+            )
+            .map_err(sql)?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT agent, machine, harness_session FROM sessions WHERE id = ?1",
+                [session],
+                |row| {
+                    Ok(AgentSeat {
+                        name: row.get(0)?,
+                        machine: row.get(1)?,
+                        session: session.to_string(),
+                        harness_session: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    // A person starts an agent session and gets its token, which lives for
+    // the session's time and dies with the person's access. An agent cannot
+    // start another session: its own token is not a person's.
+    pub fn start_session(&self, by: &Actor, new: &NewSession) -> Result<(Session, String)> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "an agent session cannot start another one: use a person's token",
+            ));
+        }
+        actor::check_agent_name(&new.agent)?;
+        actor::check_machine_name(&new.machine)?;
+        if let Some(id) = &new.harness_session {
+            actor::check_harness_session(id)?;
+        }
+        if let Some(project) = &new.project {
+            crate::docs::check_part(project)?;
+        }
+        let ttl = new.ttl.unwrap_or(DEFAULT_AGENT_TTL);
+        if !(60..=MAX_AGENT_TTL).contains(&ttl) {
+            return Err(Error::invalid(format!(
+                "an agent session lives between 60 and {MAX_AGENT_TTL} seconds"
+            )));
+        }
+        let at = now();
+        let id = session_id()?;
+        let secret = token::generate(Kind::Agent)?;
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT INTO sessions (id, person_id, agent, machine, harness_session, project, started_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                id,
+                by.person_id,
+                new.agent,
+                new.machine,
+                new.harness_session,
+                new.project,
+                at
+            ],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO tokens (hash, person_id, session_id, label, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                token::digest(&secret).as_slice(),
+                by.person_id,
+                id,
+                format!("{} on {}", new.agent, new.machine),
+                at,
+                at + ttl
+            ],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok((self.session(&id)?, secret))
+    }
+
+    // Ending a session revokes its token. A person may end their own
+    // sessions, and an agent its own.
+    pub fn end_session(&self, by: &Actor, id: &str) -> Result<()> {
+        let session = self.session(id)?;
+        let allowed = match by.session_id() {
+            Some(own) => own == id,
+            None => session.person == by.person,
+        };
+        if !allowed {
+            return Err(Error::permission("this session is not yours to end"));
+        }
+        let at = now();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE sessions SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, at],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "UPDATE tokens SET revoked_at = ?2 WHERE session_id = ?1 AND revoked_at IS NULL",
+            params![id, at],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    pub fn session(&self, id: &str) -> Result<Session> {
+        self.conn
+            .query_row(
+                &format!("{SESSION_SELECT} WHERE s.id = ?1"),
+                [id],
+                session_row,
+            )
+            .optional()
+            .map_err(sql)?
+            .ok_or_else(|| Error::not_found(format!("no session {id}")))
+    }
+
+    // Sessions that have not ended, newest first.
+    pub fn live_sessions(&self) -> Result<Vec<Session>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "{SESSION_SELECT} WHERE s.ended_at IS NULL ORDER BY s.started_at DESC, s.id"
+            ))
+            .map_err(sql)?;
+        let rows = stmt.query_map([], session_row).map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    pub fn record(
+        &self,
+        by: &Actor,
+        action: &str,
+        target: &str,
+        commit_id: Option<&str>,
+    ) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO events (at, person_id, session_id, actor, action, target, commit_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    now(),
+                    by.person_id,
+                    by.session_id(),
+                    by.to_string(),
+                    action,
+                    target,
+                    commit_id
+                ],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    // The newest events first.
+    pub fn events(&self, limit: usize) -> Result<Vec<Event>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, at, actor, action, target, commit_id FROM events ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([limit as i64], |row| {
+                Ok(Event {
+                    id: row.get(0)?,
+                    at: row.get(1)?,
+                    actor: row.get(2)?,
+                    action: row.get(3)?,
+                    target: row.get(4)?,
+                    commit_id: row.get(5)?,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+}
+
+const SESSION_SELECT: &str =
+    "SELECT s.id, p.name, s.agent, s.machine, s.harness_session, s.project,
+    s.started_at, s.last_seen_at, s.ended_at FROM sessions s JOIN people p ON p.id = s.person_id";
+
+fn session_row(row: &rusqlite::Row) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: row.get(0)?,
+        person: row.get(1)?,
+        agent: row.get(2)?,
+        machine: row.get(3)?,
+        harness_session: row.get(4)?,
+        project: row.get(5)?,
+        started_at: row.get(6)?,
+        last_seen_at: row.get(7)?,
+        ended_at: row.get(8)?,
+    })
+}
+
+fn session_id() -> Result<String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| Error::new(format!("cannot read random bytes for a session id: {e}")))?;
+    Ok(format!(
+        "s-{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+
+// The database names people and holds token digests: only its owner reads it.
+fn restrict(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["", "-wal", "-shm"] {
+            let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session_for(db: &Db, person: &Actor) -> (Session, String) {
+        db.start_session(
+            person,
+            &NewSession {
+                agent: "claude".into(),
+                machine: "dev".into(),
+                harness_session: Some("abc-1".into()),
+                project: Some("ag".into()),
+                ttl: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_person_token_names_the_person() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        let secret = db.add_person_token("Ana", "mac").unwrap();
+        let actor = db.authenticate(&secret).unwrap().unwrap();
+        assert_eq!(actor.person, "Ana");
+        assert!(actor.agent.is_none());
+        assert!(db.authenticate("agp_nope").unwrap().is_none());
+        let other = token::generate(Kind::Person).unwrap();
+        assert!(db.authenticate(&other).unwrap().is_none());
+        assert!(db.add_person("ana").is_err(), "names differ by case only");
+    }
+
+    #[test]
+    fn an_agent_token_carries_the_chain_and_dies_with_its_session() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        let person = db
+            .authenticate(&db.add_person_token("Ana", "").unwrap())
+            .unwrap()
+            .unwrap();
+        let (session, secret) = session_for(&db, &person);
+        let agent = db.authenticate(&secret).unwrap().unwrap();
+        assert_eq!(agent.to_string(), "claude, started by Ana, on dev");
+        assert_eq!(agent.session_id(), Some(session.id.as_str()));
+        assert!(
+            db.start_session(&agent, &NewSession::default()).is_err(),
+            "an agent cannot start a session"
+        );
+        assert_eq!(db.live_sessions().unwrap().len(), 1);
+        db.end_session(&agent, &session.id).unwrap();
+        assert!(db.authenticate(&secret).unwrap().is_none());
+        assert!(db.live_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_a_person_revokes_every_token() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        db.add_person("Sam").unwrap();
+        let mine = db.add_person_token("Ana", "").unwrap();
+        let person = db.authenticate(&mine).unwrap().unwrap();
+        let (_, agent) = session_for(&db, &person);
+        let sams = db.add_person_token("Sam", "").unwrap();
+        let sam = db.authenticate(&sams).unwrap().unwrap();
+        let theirs = db.live_sessions().unwrap()[0].id.clone();
+        assert!(db.end_session(&sam, &theirs).is_err());
+        db.remove_person("Ana").unwrap();
+        assert!(db.authenticate(&mine).unwrap().is_none());
+        assert!(db.authenticate(&agent).unwrap().is_none());
+        assert!(db.authenticate(&sams).unwrap().is_some());
+        assert_eq!(db.people().unwrap().len(), 1);
+        db.add_person("Ana").unwrap();
+        assert!(
+            db.authenticate(&mine).unwrap().is_none(),
+            "coming back does not bring old tokens back"
+        );
+    }
+
+    #[test]
+    fn a_revoked_or_expired_token_is_refused() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        let secret = db.add_person_token("Ana", "").unwrap();
+        let id = db.tokens().unwrap()[0].id;
+        db.revoke_token(id).unwrap();
+        assert!(db.authenticate(&secret).unwrap().is_none());
+        assert!(db.revoke_token(id).is_err());
+        let fresh = db.add_person_token("Ana", "").unwrap();
+        let person = db.authenticate(&fresh).unwrap().unwrap();
+        let (session, agent) = session_for(&db, &person);
+        db.conn
+            .execute(
+                "UPDATE tokens SET expires_at = ?2 WHERE session_id = ?1",
+                params![session.id, now() - 1],
+            )
+            .unwrap();
+        assert!(db.authenticate(&agent).unwrap().is_none());
+    }
+
+    #[test]
+    fn writes_are_logged_with_their_actor() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        let person = db
+            .authenticate(&db.add_person_token("Ana", "").unwrap())
+            .unwrap()
+            .unwrap();
+        let (_, secret) = session_for(&db, &person);
+        let agent = db.authenticate(&secret).unwrap().unwrap();
+        db.record(
+            &agent,
+            "comment.reply",
+            "projects/ag/docs/plan",
+            Some("abc"),
+        )
+        .unwrap();
+        let events = db.events(10).unwrap();
+        assert_eq!(events[0].actor, "claude, started by Ana, on dev");
+        assert_eq!(events[0].commit_id.as_deref(), Some("abc"));
+    }
+}

@@ -4,6 +4,7 @@ mod data_cmd;
 mod docs_cmd;
 mod secrets_cmd;
 mod serve;
+mod server_cmd;
 mod shell;
 mod view;
 mod worktree;
@@ -230,6 +231,14 @@ enum Command {
         #[arg(long)]
         token: Option<String>,
     },
+    /// The ag server's data folder: set it up, add people, manage tokens
+    Server {
+        /// The server's data folder (default: AG_SERVER_HOME, or ~/.ag/server)
+        #[arg(long, global = true)]
+        data: Option<PathBuf>,
+        #[command(subcommand)]
+        action: server_cmd::ServerAction,
+    },
     /// Sheets: tables with tabs, one CSV file per tab
     Sheets {
         #[command(subcommand)]
@@ -411,6 +420,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         };
         return Ok(lines.into());
     }
+    if let Command::Server { data, action } = cli.command {
+        return server_cmd::run(data, action);
+    }
     let home = Home::locate()?;
     let cwd = std::env::current_dir()?;
     let lines = match cli.command {
@@ -537,7 +549,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Config { .. }
         | Command::Worktree(_)
         | Command::Shell { .. }
-        | Command::Migrate { .. } => {
+        | Command::Migrate { .. }
+        | Command::Server { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,

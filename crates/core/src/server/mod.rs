@@ -1,0 +1,195 @@
+// The ag server: one store that people and their agents share through it,
+// in place of a git sync between machines. Its data folder holds the same
+// folders as a store (projects, user, skills, memory, vault), the server's
+// own database of people, tokens and sessions, and a git repo that keeps the
+// history of every write and never pushes anywhere.
+
+pub mod actor;
+pub mod db;
+pub mod history;
+pub mod token;
+
+pub use actor::{Actor, AgentSeat};
+pub use db::Db;
+
+use crate::home::{AGENT_FOLDERS, STORE_IGNORES};
+use crate::ignore::ensure_lines;
+use crate::{Error, Home, Result, git};
+use std::path::{Path, PathBuf};
+
+pub const DATA_ENV: &str = "AG_SERVER_HOME";
+// The machine name the server's own config.toml gives, which code shared
+// with a store reads.
+pub const MACHINE: &str = "server";
+
+// What git never keeps in the server's history: the database, and the files
+// a store keeps on one machine.
+const SERVER_IGNORES: [&str; 3] = ["/server.sqlite", "/server.sqlite-wal", "/server.sqlite-shm"];
+
+#[derive(Debug, Clone)]
+pub struct Server {
+    pub home: Home,
+}
+
+impl Server {
+    // The data folder: the one named, else AG_SERVER_HOME, else ~/.ag/server.
+    pub fn locate(named: Option<&Path>) -> Result<Server> {
+        let raw = match named {
+            Some(dir) => dir.to_path_buf(),
+            None => match std::env::var_os(DATA_ENV).filter(|v| !v.is_empty()) {
+                Some(dir) => PathBuf::from(dir),
+                None => {
+                    let home =
+                        std::env::var_os("HOME").ok_or_else(|| Error::new("HOME is not set"))?;
+                    PathBuf::from(home).join(".ag").join("server")
+                }
+            },
+        };
+        Ok(Server {
+            home: Home {
+                root: std::path::absolute(raw)?,
+            },
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.home.root
+    }
+
+    pub fn db_file(&self) -> PathBuf {
+        self.home.root.join(db::FILE)
+    }
+
+    pub fn is_initialized(&self) -> bool {
+        self.db_file().is_file() && self.home.root.join(".git").is_dir()
+    }
+
+    // Opens the database of a data folder made by `init`.
+    pub fn open(&self) -> Result<Db> {
+        if !self.is_initialized() {
+            return Err(Error::not_found(format!(
+                "{} is not an ag server's data folder: run `ag server init` first",
+                self.home.root.display()
+            )));
+        }
+        Db::open(&self.db_file())
+    }
+
+    // Makes the data folder, or completes one that a stopped init left half
+    // made. It never touches a folder that is a store of its own.
+    pub fn init(&self) -> Result<bool> {
+        let root = &self.home.root;
+        if self.is_initialized() {
+            return Ok(false);
+        }
+        if root.join("config.toml").is_file() && !root.join(db::FILE).exists() {
+            let settings = self.home.settings().ok();
+            if settings.is_some_and(|s| s.machine != MACHINE) {
+                return Err(Error::conflict(format!(
+                    "{} is a store of this machine, not a server's data folder: pick another folder, and use `ag import` to copy a store in",
+                    root.display()
+                )));
+            }
+        }
+        std::fs::create_dir_all(root)?;
+        restrict_dir(root);
+        if !root.join(".git").exists() {
+            git::run(root, &["init", "--quiet", "--initial-branch=main"])?;
+        }
+        for folder in AGENT_FOLDERS.into_iter().chain(["vault"]) {
+            std::fs::create_dir_all(root.join(folder))?;
+        }
+        let ignore = root.join(".gitignore");
+        // The vault holds only ciphertext, which the history keeps, unlike a
+        // store, whose vault is its own repo.
+        let store: Vec<&str> = STORE_IGNORES
+            .iter()
+            .copied()
+            .filter(|line| *line != "/vault/")
+            .collect();
+        ensure_lines(&ignore, &store, true)?;
+        ensure_lines(&ignore, &crate::docs::STORE_IGNORES, true)?;
+        ensure_lines(&ignore, &SERVER_IGNORES, true)?;
+        let config = root.join("config.toml");
+        if !config.exists() {
+            crate::docs::write_atomic(
+                &config,
+                &format!("machine = \"{MACHINE}\"\n\n[remotes]\nstore = \"\"\n"),
+            )?;
+        }
+        Db::open(&self.db_file())?;
+        history::commit(
+            root,
+            &history::Author::Server,
+            "init: an ag server's data folder",
+        )?;
+        Ok(true)
+    }
+}
+
+fn restrict_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_makes_a_data_folder_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server::locate(Some(&tmp.path().join("data"))).unwrap();
+        assert!(server.open().is_err());
+        assert!(server.init().unwrap());
+        assert!(!server.init().unwrap());
+        for folder in ["projects", "user", "skills", "memory", "vault"] {
+            assert!(server.root().join(folder).is_dir(), "{folder}");
+        }
+        let db = server.open().unwrap();
+        db.add_person("Ana").unwrap();
+        let tracked = git::run(server.root(), &["ls-files"]).unwrap();
+        assert!(!tracked.contains("server.sqlite"), "{tracked}");
+        assert!(tracked.contains(".gitignore"));
+        let log = git::run(server.root(), &["log", "--format=%an"]).unwrap();
+        assert_eq!(log, "ag server");
+    }
+
+    #[test]
+    fn init_refuses_a_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            "machine = \"mac\"\n\n[remotes]\nstore = \"git@example:store\"\n",
+        )
+        .unwrap();
+        let server = Server::locate(Some(tmp.path())).unwrap();
+        assert!(server.init().is_err());
+    }
+}
+
+// A time of the server's records, as people read it: 2026-12-11 15:13 UTC.
+pub fn utc(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (y, m, d) = crate::secrets::stamp::civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
+}
+
+#[cfg(test)]
+mod time_tests {
+    #[test]
+    fn times_read_in_utc() {
+        assert_eq!(super::utc(1_796_290_200), "2026-12-03 09:30 UTC");
+        assert_eq!(super::utc(0), "1970-01-01 00:00 UTC");
+    }
+}
