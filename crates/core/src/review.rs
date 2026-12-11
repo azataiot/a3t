@@ -100,6 +100,13 @@ pub fn wait(
     }
 }
 
+// Whether a doc has a round to answer or has left review, without waiting
+// or syncing: the ag server holds the only copy, so there is nothing to
+// pull.
+pub fn check(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
+    look(home, scope, name)
+}
+
 fn look(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
     match docs::find(home, scope, name) {
         Ok(doc) => pending_round(&doc),
