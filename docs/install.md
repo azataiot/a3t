@@ -4,7 +4,7 @@
 
 a3t needs these things:
 
-- macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64.
+- macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64 and arm64.
 - `git`, for every command that reads or syncs the store.
 - `ssh-keygen` from OpenSSH, for the secrets. It makes the signing key of a machine.
 - `gh`, the GitHub command line tool, only for `az update`.
@@ -21,6 +21,7 @@ Each release has one archive per platform and one checksum file:
 |---|---|
 | macOS, Apple silicon | `az-aarch64-apple-darwin.tar.gz` |
 | Linux, x86_64 | `az-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, arm64 | `az-aarch64-unknown-linux-gnu.tar.gz` |
 
 Download the archive of your platform from the [Releases page](https://github.com/azataiot/a3t/releases), or use `gh`. On macOS:
 
@@ -32,12 +33,22 @@ mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 az --version
 ```
 
-On Linux:
+On Linux, x86_64:
 
 ```bash
 gh release download --repo azataiot/a3t --pattern 'az-x86_64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt'
 sha256sum --ignore-missing -c az_*_checksums.txt
 tar -xzf az-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+az --version
+```
+
+On Linux, arm64:
+
+```bash
+gh release download --repo azataiot/a3t --pattern 'az-aarch64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt'
+sha256sum --ignore-missing -c az_*_checksums.txt
+tar -xzf az-aarch64-unknown-linux-gnu.tar.gz
 mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 az --version
 ```

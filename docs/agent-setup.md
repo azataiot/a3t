@@ -46,6 +46,7 @@ uname -s -m
 |---|---|
 | `Darwin arm64` | the release archive `az-aarch64-apple-darwin.tar.gz` |
 | `Linux x86_64` | the release archive `az-x86_64-unknown-linux-gnu.tar.gz` |
+| `Linux aarch64` | the release archive `az-aarch64-unknown-linux-gnu.tar.gz` |
 | anything else | source |
 
 ## 2. Check the requirements
@@ -81,6 +82,12 @@ Linux, x86_64:
 
 ```bash
 d=$(mktemp -d) && cd "$d" && gh release download --repo azataiot/a3t --pattern 'az-x86_64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt' && sha256sum --ignore-missing -c az_*_checksums.txt && tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+```
+
+Linux, arm64:
+
+```bash
+d=$(mktemp -d) && cd "$d" && gh release download --repo azataiot/a3t --pattern 'az-aarch64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt' && sha256sum --ignore-missing -c az_*_checksums.txt && tar -xzf az-aarch64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 ```
 
 If the checksum line does not say `OK`, stop and tell the user. If `gh` finds no release, install from source.
