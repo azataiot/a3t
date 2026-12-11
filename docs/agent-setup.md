@@ -51,11 +51,11 @@ uname -s -m
 ## 2. Check the requirements
 
 ```bash
-for c in git ssh-keygen gh uvx; do command -v "$c" >/dev/null && echo "ok $c" || echo "missing $c"; done
+for c in git ssh-keygen curl uvx; do command -v "$c" >/dev/null && echo "ok $c" || echo "missing $c"; done
 ```
 
 - `git` and `ssh-keygen` are required. If one is missing, stop and tell the user.
-- `gh` is required for the release download and for `az update`. If it is missing, install from source.
+- `curl` is required for the release download. If it is missing, install from source. `az update` needs no `gh`.
 - `uvx` is needed only for `az data`. Tell the user if it is missing, and continue.
 
 ## 3. Install `az`
@@ -74,16 +74,16 @@ Run the block for your platform as one command. It downloads the release, examin
 macOS, Apple silicon:
 
 ```bash
-d=$(mktemp -d) && cd "$d" && gh release download --repo azataiot/a3t --pattern 'az-aarch64-apple-darwin.tar.gz' --pattern 'az_*_checksums.txt' && shasum -a 256 --ignore-missing -c az_*_checksums.txt && tar -xzf az-aarch64-apple-darwin.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-aarch64-apple-darwin.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && shasum -a 256 --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-aarch64-apple-darwin.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 ```
 
 Linux, x86_64:
 
 ```bash
-d=$(mktemp -d) && cd "$d" && gh release download --repo azataiot/a3t --pattern 'az-x86_64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt' && sha256sum --ignore-missing -c az_*_checksums.txt && tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+d=$(mktemp -d) && cd "$d" && tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && base=https://github.com/azataiot/a3t/releases/download/$tag && curl -fsSLO "$base/az-x86_64-unknown-linux-gnu.tar.gz" && curl -fsSLO "$base/az_${tag#v}_checksums.txt" && sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 ```
 
-If the checksum line does not say `OK`, stop and tell the user. If `gh` finds no release, install from source.
+If the checksum line does not say `OK`, stop and tell the user. If `curl` finds no release, install from source.
 
 From source. It needs Rust and `just`:
 

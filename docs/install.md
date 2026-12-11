@@ -7,7 +7,8 @@ a3t needs these things:
 - macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64.
 - `git`, for every command that reads or syncs the store.
 - `ssh-keygen` from OpenSSH, for the secrets. It makes the signing key of a machine.
-- `gh`, the GitHub command line tool, only for `az update`.
+- `curl` and `tar`, for the release install. `az update` needs only `tar`.
+- `gh`, the GitHub command line tool, only for `az update --gh` with a private release repository.
 - `uvx` from uv, only for `az data`. It runs the hub client.
 - Rust and `just`, only for a build from source.
 
@@ -22,11 +23,14 @@ Each release has one archive per platform and one checksum file:
 | macOS, Apple silicon | `az-aarch64-apple-darwin.tar.gz` |
 | Linux, x86_64 | `az-x86_64-unknown-linux-gnu.tar.gz` |
 
-Download the archive of your platform from the [Releases page](https://github.com/azataiot/a3t/releases), or use `gh`. On macOS:
+Download the archive of your platform from the [Releases page](https://github.com/azataiot/a3t/releases), or use `curl`. The checksum file names the version, so the first line reads the tag of the latest release. On macOS:
 
 ```bash
-gh release download --repo azataiot/a3t --pattern 'az-aarch64-apple-darwin.tar.gz' --pattern 'az_*_checksums.txt'
-shasum -a 256 --ignore-missing -c az_*_checksums.txt
+tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/}
+base=https://github.com/azataiot/a3t/releases/download/$tag
+curl -fsSLO "$base/az-aarch64-apple-darwin.tar.gz"
+curl -fsSLO "$base/az_${tag#v}_checksums.txt"
+shasum -a 256 --ignore-missing -c "az_${tag#v}_checksums.txt"
 tar -xzf az-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 az --version
@@ -35,12 +39,25 @@ az --version
 On Linux:
 
 ```bash
-gh release download --repo azataiot/a3t --pattern 'az-x86_64-unknown-linux-gnu.tar.gz' --pattern 'az_*_checksums.txt'
-sha256sum --ignore-missing -c az_*_checksums.txt
+tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/}
+base=https://github.com/azataiot/a3t/releases/download/$tag
+curl -fsSLO "$base/az-x86_64-unknown-linux-gnu.tar.gz"
+curl -fsSLO "$base/az_${tag#v}_checksums.txt"
+sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt"
 tar -xzf az-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p ~/.local/bin && mv az ~/.local/bin/az
 az --version
 ```
+
+For a fixed release, set `tag` to its tag, such as `tag=v0.7.1`, in place of the first line. The checksum line must say `OK`.
+
+With `gh`, the download is one line. On macOS:
+
+```bash
+gh release download --repo azataiot/a3t --pattern 'az-aarch64-apple-darwin.tar.gz' --pattern 'az_*_checksums.txt'
+```
+
+On Linux, the pattern is `az-x86_64-unknown-linux-gnu.tar.gz`. Then examine the checksum and install as above.
 
 The archive holds one file, `az`. Put it in a folder on your `PATH`, because the agent hooks call `az` by name.
 
@@ -55,9 +72,12 @@ az --version          # the installed version
 az update --check     # the installed and the latest version, no change
 az update             # install the latest release when it is newer
 az update <tag>       # install that release, such as v1.2.3, also an older one
+az update --gh        # download with gh, for a private release repository
 ```
 
-`az update` downloads with `gh`. A public repository needs no `gh` login with `gh` 2.96.0 or later. An older `gh` needs `gh auth login`.
+`az update` reads the release from the GitHub API and downloads it over HTTPS. It needs no `gh` and no login. A release build follows only HTTPS addresses, redirects included. GitHub allows a limited number of API calls an hour without a login, so a refused lookup names a wait or `--gh`.
+
+`az update --gh` downloads with `gh` instead, which also reads a private release repository. A public repository needs no `gh` login with `gh` 2.96.0 or later. An older `gh` needs `gh auth login`.
 
 The update does these steps:
 

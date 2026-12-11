@@ -11,6 +11,8 @@ struct Installed {
     links: PathBuf,
     gh: PathBuf,
     log: PathBuf,
+    api: String,
+    http_log: PathBuf,
     bytes: Vec<u8>,
 }
 
@@ -31,6 +33,8 @@ fn installed(s: &Sandbox) -> Installed {
         links,
         gh,
         log,
+        api: fake_release_server(s),
+        http_log: s.root.join("http.log"),
     }
 }
 
@@ -55,6 +59,7 @@ fn update_under_umask(s: &Sandbox, inst: &Installed, umask: &str, args: &[&str])
 fn prepared(inst: &Installed, mut cmd: std::process::Command) -> std::process::Command {
     cmd.env("PATH", path_with(&inst.gh))
         .env("A3T_RELEASE_REPO", "acme/myapp")
+        .env("A3T_RELEASE_API", &inst.api)
         .env_remove("FAKE_GH_NO_LOGIN");
     cmd
 }
@@ -93,6 +98,22 @@ fn assert_fails_with(out: &Output, message: &str) {
 
 fn gh_log(inst: &Installed) -> String {
     std::fs::read_to_string(&inst.log).unwrap_or_default()
+}
+
+fn http_log(inst: &Installed) -> String {
+    std::fs::read_to_string(&inst.http_log).unwrap_or_default()
+}
+
+// A PATH with tar and gzip, and no gh.
+fn path_without_gh(s: &Sandbox) -> PathBuf {
+    let bin = s.root.join("no-gh-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for tool in ["tar", "gzip"] {
+        if let Ok(path) = which(tool) {
+            std::os::unix::fs::symlink(path, bin.join(tool)).unwrap();
+        }
+    }
+    bin
 }
 
 fn gh_dir_modes(s: &Sandbox) -> Vec<String> {
@@ -141,6 +162,51 @@ fn an_update_replaces_the_real_file_and_keeps_the_old_bytes_as_az_previous() {
     assert_eq!(version(&s, &inst, "a3t"), "az 99.0.0");
     assert_eq!(names(dir), [".az.update.lock", "az", "az.previous"]);
 
+    assert_eq!(gh_log(&inst), "");
+    let archive = format!("az-{}.tar.gz", release_target());
+    assert_eq!(
+        http_log(&inst).lines().collect::<Vec<_>>(),
+        [
+            "/repos/acme/myapp/releases/latest".to_string(),
+            "/download/v99.0.0/az_99.0.0_checksums.txt".to_string(),
+            "/files/v99.0.0/az_99.0.0_checksums.txt".to_string(),
+            format!("/download/v99.0.0/{archive}"),
+            format!("/files/v99.0.0/{archive}"),
+        ]
+    );
+}
+
+#[test]
+fn an_update_needs_no_gh_on_path() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = run(&s, &inst, "az", &["update"])
+        .env("PATH", path_without_gh(&s))
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    assert!(
+        stdout(&out).starts_with(&format!("updated az {CURRENT} -> 99.0.0 in ")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(version(&s, &inst, "az"), "az 99.0.0");
+}
+
+#[test]
+fn with_gh_an_update_downloads_with_gh() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &["--gh"]);
+    assert_ok(&out);
+    assert_eq!(version(&s, &inst, "az"), "az 99.0.0");
+    assert_eq!(http_log(&inst), "");
     let log = gh_log(&inst);
     let downloads: Vec<&str> = log.lines().filter(|l| l.contains("download")).collect();
     assert_eq!(downloads.len(), 2, "{log}");
@@ -153,6 +219,102 @@ fn an_update_replaces_the_real_file_and_keeps_the_old_bytes_as_az_previous() {
         "{log}"
     );
     assert!(!log.contains("view"), "{log}");
+}
+
+#[test]
+fn with_gh_a_wrong_hash_leaves_the_binary() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    let archive = format!("az-{}.tar.gz", release_target());
+    std::fs::write(
+        dir.join("az_99.0.0_checksums.txt"),
+        format!("{}  {archive}\n", "0".repeat(64)),
+    )
+    .unwrap();
+
+    let out = update(&s, &inst, &["--gh"]);
+    assert_fails_with(
+        &out,
+        &format!("{archive} does not match its checksum: az is unchanged"),
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_release_with_no_archive_for_this_platform_leaves_the_binary() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    let archive = format!("az-{}.tar.gz", release_target());
+    std::fs::remove_file(dir.join(&archive)).unwrap();
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(&out, &format!("release v99.0.0 has no {archive}"));
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_release_with_two_checksum_files_is_refused() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    let dir = release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    std::fs::copy(
+        dir.join("az_99.0.0_checksums.txt"),
+        dir.join("az_98.0.0_checksums.txt"),
+    )
+    .unwrap();
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(&out, "the release holds 2 checksum files, not one");
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_missing_tag_names_the_gh_option_for_a_private_repo() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+
+    let out = update(&s, &inst, &["v42.0.0"]);
+    assert_fails_with(
+        &out,
+        "release v42.0.0 is not in acme/myapp: for a private release repo, run az update --gh",
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_repo_with_no_release_names_the_gh_option() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+
+    let out = update(&s, &inst, &["--check"]);
+    assert_fails_with(
+        &out,
+        "acme/myapp has no release: for a private release repo, run az update --gh",
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
+fn a_rate_limit_names_the_gh_option() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    write(&s.root.join("http-status"), "403\n");
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(
+        &out,
+        "GitHub refused the release lookup (403), often a rate limit: try again later, or run az update --gh",
+    );
+    assert_unchanged(&inst);
 }
 
 #[test]
@@ -169,7 +331,8 @@ fn check_prints_both_versions_and_changes_no_file() {
         format!("az {CURRENT} is installed, the latest release is 99.0.0")
     );
     assert_unchanged(&inst);
-    assert!(!gh_log(&inst).contains(".tar.gz"), "{}", gh_log(&inst));
+    assert!(!http_log(&inst).contains(".tar.gz"), "{}", http_log(&inst));
+    assert_eq!(gh_log(&inst), "");
 }
 
 #[test]
@@ -288,13 +451,13 @@ fn a_release_with_no_checksum_file_leaves_the_binary_and_no_temp_folder() {
 }
 
 #[test]
-fn no_gh_names_its_install() {
+fn with_gh_and_no_gh_names_its_install() {
     let s = Sandbox::new();
     let inst = installed(&s);
     let empty = s.root.join("empty-bin");
     std::fs::create_dir_all(&empty).unwrap();
 
-    let out = run(&s, &inst, "az", &["update"])
+    let out = run(&s, &inst, "az", &["update", "--gh"])
         .env("PATH", &empty)
         .output()
         .unwrap();
@@ -306,13 +469,13 @@ fn no_gh_names_its_install() {
 }
 
 #[test]
-fn no_gh_login_names_gh_auth_login() {
+fn with_gh_and_no_gh_login_names_gh_auth_login() {
     let s = Sandbox::new();
     let inst = installed(&s);
     release(&s, "99.0.0", "az 99.0.0");
     latest(&s, "99.0.0");
 
-    let out = run(&s, &inst, "az", &["update"])
+    let out = run(&s, &inst, "az", &["update", "--gh"])
         .env("FAKE_GH_NO_LOGIN", "1")
         .output()
         .unwrap();
@@ -343,6 +506,7 @@ fn a_folder_that_is_not_writable_names_the_owner() {
     );
     assert_unchanged(&inst);
     assert_eq!(gh_log(&inst), "");
+    assert_eq!(http_log(&inst), "");
 }
 
 #[test]
@@ -362,16 +526,17 @@ fn a_source_build_names_just_update() {
     );
     assert_unchanged(&inst);
     assert_eq!(gh_log(&inst), "");
+    assert_eq!(http_log(&inst), "");
 }
 
 #[test]
-fn the_folder_for_downloads_is_private_under_a_group_umask() {
+fn with_gh_the_folder_for_downloads_is_private_under_a_group_umask() {
     let s = Sandbox::new();
     let inst = installed(&s);
     release(&s, "99.0.0", "az 99.0.0");
     latest(&s, "99.0.0");
 
-    let out = update_under_umask(&s, &inst, "0002", &[]);
+    let out = update_under_umask(&s, &inst, "0002", &["--gh"]);
     assert_ok(&out);
     assert_eq!(gh_dir_modes(&s), ["700", "700"]);
 }
@@ -413,10 +578,9 @@ fn a_second_update_during_the_download_stops_and_keeps_az_previous() {
         ),
     );
 
-    let out = run(&s, &inst, "az", &["update"])
-        .env("FAKE_GH_DURING_ARCHIVE", &second)
-        .output()
-        .unwrap();
+    std::fs::copy(&second, s.root.join("during-archive.sh")).unwrap();
+
+    let out = update(&s, &inst, &[]);
     assert_fails_with(
         &out,
         &format!(
@@ -453,7 +617,6 @@ fn check_works_in_a_folder_that_is_not_writable() {
         stdout(&out),
         format!("az {CURRENT} is installed, the latest release is 99.0.0")
     );
-    assert_eq!(gh_dir_modes(&s), ["700"]);
     assert_unchanged(&inst);
     assert_eq!(names(&s.tmp()), Vec::<String>::new());
 }
@@ -470,4 +633,5 @@ fn a_tag_with_a_leading_zero_is_refused() {
     assert_fails_with(&out, "not a version of the form X.Y.Z: 01.2.3");
     assert_unchanged(&inst);
     assert_eq!(gh_log(&inst), "");
+    assert_eq!(http_log(&inst), "");
 }
