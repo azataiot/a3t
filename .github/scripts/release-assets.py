@@ -8,7 +8,11 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-ARCHIVES = ("az-aarch64-apple-darwin.tar.gz", "az-x86_64-unknown-linux-gnu.tar.gz")
+ARCHIVES = (
+    "az-aarch64-apple-darwin.tar.gz",
+    "az-aarch64-unknown-linux-gnu.tar.gz",
+    "az-x86_64-unknown-linux-gnu.tar.gz",
+)
 
 
 def gh(*args):
@@ -73,7 +77,7 @@ def verify_download(directory, checksum_name, expected):
 def verify_assets(tag, info, checksum_name, expected):
     names = sorted(asset["name"] for asset in info["assets"])
     if names != sorted((*ARCHIVES, checksum_name)):
-        raise ValueError("Expected two archives and one checksum file")
+        raise ValueError(f"Expected {len(ARCHIVES)} archives and one checksum file")
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         gh("release", "download", tag, "--dir", temp)

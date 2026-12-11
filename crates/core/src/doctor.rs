@@ -58,7 +58,15 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
     lines.extend(dataset_lines(home, cwd));
     lines.extend(local_line(home, cwd));
     lines.extend(secret_name_lines(home, cwd));
+    lines.extend(machine_key_line(home));
     lines
+}
+
+// The web server runs with no vault and so with no key, and gets no line.
+fn machine_key_line(home: &Home) -> Option<String> {
+    home.settings()
+        .is_ok_and(|s| s.remotes.vault.is_some())
+        .then(crate::secrets::keys::identity_line)
 }
 
 // No other machine holds a copy of this folder, so its size is worth a look.

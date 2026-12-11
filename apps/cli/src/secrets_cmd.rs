@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub enum KeyAction {
-    /// Create this machine's key and signing key, and add them to the vault
+    /// Create this machine's key and signing key, and add them to the vault.
+    /// On macOS the key goes into the keychain, and a key file moves there
     Init,
     /// Create the offline recovery key and store it in the macOS keychain
     Recovery,

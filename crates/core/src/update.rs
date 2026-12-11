@@ -5,18 +5,32 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const GITHUB_API: &str = "https://api.github.com";
+// Caps on what one answer may hold, so that a wrong server cannot fill
+// the memory.
+const API_LIMIT: u64 = 8 << 20;
+const CHECKSUMS_LIMIT: u64 = 1 << 20;
+const ARCHIVE_LIMIT: u64 = 512 << 20;
 
-pub fn update(tag: Option<&str>, check: bool) -> Result<Vec<String>> {
+// `with_gh` downloads with `gh`, which also reads a private release repo.
+// Without it, az reads the public release API and downloads over HTTPS.
+pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<String>> {
     let source = source()?;
     let target = target()?;
+    let via = if with_gh {
+        Via::Gh
+    } else {
+        Via::Https(Https::new(&source))
+    };
     let wanted = tag.map(tag_version).transpose()?;
     let current = parse_version(CURRENT)?;
     if check {
         let temp = std::env::temp_dir();
         let scratch = Scratch::create(&temp, "az").map_err(|e| Error::io(&temp, e))?;
-        let (version, _, _) = fetch_checksums(&source, tag, wanted, &scratch.0)?;
+        let (version, ..) = fetch_checksums(&via, &source, tag, wanted, &scratch.0)?;
         return Ok(vec![format!(
             "az {CURRENT} is installed, the latest release is {version}"
         )]);
@@ -26,7 +40,7 @@ pub fn update(tag: Option<&str>, check: bool) -> Result<Vec<String>> {
         .map_err(|e| Error::new(format!("cannot find this az: {e}")))?;
     let started = identity(&real)?;
     let scratch = Scratch::beside(&real)?;
-    let (version, parsed, sums) = fetch_checksums(&source, tag, wanted, &scratch.0)?;
+    let (version, parsed, sums, assets) = fetch_checksums(&via, &source, tag, wanted, &scratch.0)?;
     match tag {
         None if parsed <= current => {
             return Ok(vec![format!("az {CURRENT} is the latest release")]);
@@ -39,15 +53,22 @@ pub fn update(tag: Option<&str>, check: bool) -> Result<Vec<String>> {
 
     let archive = format!("az-{target}.tar.gz");
     let release = format!("v{version}");
-    download(
-        &source,
-        Some(&release),
-        &archive,
-        &scratch.0,
-        format!("release {release} has no {archive}"),
-    )?;
-    let path = scratch.0.join(&archive);
-    let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+    let missing = format!("release {release} has no {archive}");
+    let bytes = match &via {
+        Via::Gh => {
+            download(&source, Some(&release), &archive, &scratch.0, missing)?;
+            let path = scratch.0.join(&archive);
+            std::fs::read(&path).map_err(|e| Error::io(&path, e))?
+        }
+        Via::Https(https) => {
+            let url = assets
+                .iter()
+                .find(|a| a.name == archive)
+                .map(|a| a.url.as_str())
+                .ok_or_else(|| Error::not_found(missing))?;
+            https.download(url, &archive, ARCHIVE_LIMIT)?
+        }
+    };
     let expected = sums
         .lines()
         .find_map(|line| {
@@ -177,10 +198,30 @@ fn source_from(
     Ok(repo.to_string())
 }
 
+// The release API. A debug build reads A3T_RELEASE_API at run time, so
+// that the tests can serve releases over plain HTTP. A release build
+// always asks GitHub, and over HTTPS only, redirects included.
+fn api() -> (String, bool) {
+    let runtime = std::env::var("A3T_RELEASE_API").ok();
+    api_from(cfg!(debug_assertions), runtime.as_deref())
+}
+
+fn api_from(allow_runtime: bool, runtime: Option<&str>) -> (String, bool) {
+    match allow_runtime
+        .then_some(runtime)
+        .flatten()
+        .filter(|r| !r.is_empty())
+    {
+        Some(url) => (url.trim_end_matches('/').to_string(), false),
+        None => (GITHUB_API.to_string(), true),
+    }
+}
+
 fn target() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
         (os, arch) => Err(Error::new(format!("no release build for {os} {arch}"))),
     }
 }
@@ -301,18 +342,168 @@ fn download(
     Err(Error::new(format!("gh release download failed: {err}")))
 }
 
+enum Via {
+    Gh,
+    Https(Https),
+}
+
+// One asset of a release, as the release API lists it.
+struct Asset {
+    name: String,
+    url: String,
+}
+
+struct Https {
+    agent: ureq::Agent,
+    api: String,
+}
+
+impl Https {
+    fn new(source: &str) -> Https {
+        let (api, https_only) = api();
+        let agent = ureq::Agent::config_builder()
+            .https_only(https_only)
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_global(Some(Duration::from_secs(600)))
+            .user_agent(format!("a3t/{CURRENT}"))
+            .build()
+            .new_agent();
+        let api = format!("{api}/repos/{source}/releases");
+        Https { agent, api }
+    }
+
+    // The assets of the release of `tag`, or of the latest release.
+    fn assets(&self, source: &str, tag: Option<&str>) -> Result<Vec<Asset>> {
+        let url = match tag {
+            Some(t) => format!("{}/tags/{t}", self.api),
+            None => format!("{}/latest", self.api),
+        };
+        let mut resp = self
+            .agent
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|e| Error::new(format!("cannot reach the releases of {source}: {e}")))?;
+        match resp.status().as_u16() {
+            200 => {}
+            404 => {
+                let what = match tag {
+                    Some(t) => format!("release {t} is not in {source}"),
+                    None => format!("{source} has no release"),
+                };
+                return Err(Error::not_found(format!(
+                    "{what}: for a private release repo, run az update --gh"
+                )));
+            }
+            status @ (403 | 429) => return Err(refused("the release lookup", status)),
+            status => {
+                return Err(Error::new(format!(
+                    "GitHub answered {status} for the releases of {source}"
+                )));
+            }
+        }
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(API_LIMIT)
+            .read_to_string()
+            .map_err(|e| Error::new(format!("cannot read the release list of {source}: {e}")))?;
+        let bad = || Error::new(format!("the release API of {source} gave no asset list"));
+        let json: serde_json::Value = serde_json::from_str(&body).map_err(|_| bad())?;
+        json.get("assets")
+            .and_then(|a| a.as_array())
+            .ok_or_else(bad)?
+            .iter()
+            .map(|a| {
+                let name = a.get("name").and_then(|v| v.as_str());
+                let url = a.get("browser_download_url").and_then(|v| v.as_str());
+                match (name, url) {
+                    (Some(name), Some(url)) => Ok(Asset {
+                        name: name.to_string(),
+                        url: url.to_string(),
+                    }),
+                    _ => Err(bad()),
+                }
+            })
+            .collect()
+    }
+
+    fn download(&self, url: &str, name: &str, limit: u64) -> Result<Vec<u8>> {
+        let mut resp = self
+            .agent
+            .get(url)
+            .header("Accept", "application/octet-stream")
+            .call()
+            .map_err(|e| Error::new(format!("cannot download {name}: {e}")))?;
+        match resp.status().as_u16() {
+            200 => {}
+            status @ (403 | 429) => {
+                return Err(refused(&format!("the download of {name}"), status));
+            }
+            status => {
+                return Err(Error::new(format!(
+                    "cannot download {name}: the server answered {status}"
+                )));
+            }
+        }
+        resp.body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|e| Error::new(format!("cannot download {name}: {e}")))
+    }
+}
+
+// GitHub answers 403 or 429 to an unauthenticated client past its hourly
+// limit.
+fn refused(what: &str, status: u16) -> Error {
+    Error::new(format!(
+        "GitHub refused {what} ({status}), often a rate limit: try again later, or run az update --gh"
+    ))
+}
+
+type Checksums = (String, (u64, u64, u64), String, Vec<Asset>);
+
 fn fetch_checksums(
+    via: &Via,
     source: &str,
     tag: Option<&str>,
     wanted: Option<(u64, u64, u64)>,
     dir: &Path,
-) -> Result<(String, (u64, u64, u64), String)> {
+) -> Result<Checksums> {
     let missing = match tag {
         Some(t) => format!("release {t} has no checksum file"),
         None => "the latest release has no checksum file".to_string(),
     };
-    download(source, tag, "az_*_checksums.txt", dir, missing)?;
-    let (version, sums) = checksums(dir)?;
+    let (version, sums, assets) = match via {
+        Via::Gh => {
+            download(source, tag, "az_*_checksums.txt", dir, missing)?;
+            let (version, sums) = checksums(dir)?;
+            (version, sums, Vec::new())
+        }
+        Via::Https(https) => {
+            let assets = https.assets(source, tag)?;
+            let found: Vec<(&str, &Asset)> = assets
+                .iter()
+                .filter_map(|a| Some((checksum_version(&a.name)?, a)))
+                .collect();
+            let (version, asset) = match &found[..] {
+                [] => return Err(Error::not_found(missing)),
+                [one] => *one,
+                _ => {
+                    return Err(Error::new(format!(
+                        "the release holds {} checksum files, not one",
+                        found.len()
+                    )));
+                }
+            };
+            let bytes = https.download(&asset.url, &asset.name, CHECKSUMS_LIMIT)?;
+            let sums = String::from_utf8(bytes)
+                .map_err(|_| Error::new(format!("{} is not text", asset.name)))?;
+            (version.to_string(), sums, assets)
+        }
+    };
     let parsed = parse_version(&version)?;
     if let (Some(t), Some(w)) = (tag, wanted)
         && w != parsed
@@ -321,7 +512,11 @@ fn fetch_checksums(
             "release {t} holds the checksum file of {version}"
         )));
     }
-    Ok((version, parsed, sums))
+    Ok((version, parsed, sums, assets))
+}
+
+fn checksum_version(name: &str) -> Option<&str> {
+    name.strip_prefix("az_")?.strip_suffix("_checksums.txt")
 }
 
 fn checksums(dir: &Path) -> Result<(String, String)> {
@@ -330,7 +525,7 @@ fn checksums(dir: &Path) -> Result<(String, String)> {
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let version = name.strip_prefix("az_")?.strip_suffix("_checksums.txt")?;
+            let version = checksum_version(&name)?;
             Some((version.to_string(), entry.path()))
         })
         .collect();
@@ -382,7 +577,33 @@ fn unpack(archive: &[u8], scratch: &Path, name: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::source_from;
+    use super::{api_from, checksum_version, source_from};
+
+    #[test]
+    fn release_builds_ask_github_over_https_only() {
+        assert_eq!(
+            api_from(false, Some("http://127.0.0.1:9")),
+            ("https://api.github.com".to_string(), true)
+        );
+        assert_eq!(
+            api_from(false, None),
+            ("https://api.github.com".to_string(), true)
+        );
+        assert_eq!(
+            api_from(true, Some("http://127.0.0.1:9/")),
+            ("http://127.0.0.1:9".to_string(), false)
+        );
+        assert_eq!(
+            api_from(true, Some("")),
+            ("https://api.github.com".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn checksum_file_names_give_their_version() {
+        assert_eq!(checksum_version("az_0.7.1_checksums.txt"), Some("0.7.1"));
+        assert_eq!(checksum_version("az-x86_64-unknown-linux-gnu.tar.gz"), None);
+    }
 
     #[test]
     fn release_builds_ignore_runtime_release_repo_override() {
