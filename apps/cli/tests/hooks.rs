@@ -821,6 +821,42 @@ fn guard_follows_a_link_to_a_key() {
 }
 
 #[test]
+fn guard_refuses_a_key_folder_named_by_pattern_quoting_or_cd() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.repo("myapp", A3T);
+    let config = s.config_dir("alpha");
+    write(&config.join("identity"), "not a real key\n");
+    let parent = config.parent().unwrap().display().to_string();
+    let name = config.file_name().unwrap().to_string_lossy().into_owned();
+    let (head, tail) = name.split_at(1);
+
+    for command in [
+        format!("cat {parent}/{head}*/identity"),
+        format!("cat {parent}/{head}'{tail}'/identity"),
+        format!("cd {parent} && cat {name}/identity"),
+        format!("cat {parent}/{}/identity", name.to_uppercase()),
+    ] {
+        let input = tool_input(
+            &repo,
+            "Bash",
+            &serde_json::json!({ "command": command }).to_string(),
+        );
+        let out = s.az_input("alpha", &repo, &["guard"], &input);
+        assert_eq!(out.status.code(), Some(2), "{command}");
+    }
+    let plain = tool_input(
+        &repo,
+        "Bash",
+        &serde_json::json!({ "command": format!("ls {parent} && cat *.toml") }).to_string(),
+    );
+    assert_eq!(
+        s.az_input("alpha", &repo, &["guard"], &plain).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
 fn hooks_install_replaces_an_entry_of_an_older_shape() {
     let s = Sandbox::new();
     s.setup("alpha");
