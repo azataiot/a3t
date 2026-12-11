@@ -385,6 +385,123 @@ done
     (bin, log)
 }
 
+// A stand-in for the GitHub release API and its downloads, over plain HTTP
+// on 127.0.0.1, serving <root>/releases/<tag>/ as fake_gh does. Each asset
+// URL redirects once, as GitHub's do. It logs the path of each request to
+// <root>/http.log. When <root>/http-status holds a status code, it answers
+// each API call with that code, and <root>/download-status does the same
+// for each file. When <root>/during-archive.sh exists, it
+// runs that script before it serves an archive.
+pub fn fake_release_server(s: &Sandbox) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let root = s.root.clone();
+    let served = base.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = serve_release(&root, &served, stream);
+        }
+    });
+    base
+}
+
+fn serve_release(root: &Path, base: &str, stream: std::net::TcpStream) -> std::io::Result<()> {
+    use std::io::{BufRead, Write};
+    let mut reader = std::io::BufReader::new(stream.try_clone()?);
+    let mut first = String::new();
+    reader.read_line(&mut first)?;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+            break;
+        }
+    }
+    let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("http.log"))?;
+    writeln!(log, "{path}")?;
+    let releases = root.join("releases");
+    let safe = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains('/');
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let (status, headers, body): (u16, String, Vec<u8>) = match parts[..] {
+        ["repos", _, _, "releases", ..] => {
+            let forced = std::fs::read_to_string(root.join("http-status")).ok();
+            let tag = match parts[4..] {
+                ["latest"] => std::fs::read_to_string(releases.join("latest"))
+                    .map(|t| t.trim().to_string())
+                    .ok(),
+                ["tags", tag] if safe(tag) => Some(tag.to_string()),
+                _ => None,
+            };
+            match (forced, tag) {
+                (Some(code), _) => (
+                    code.trim().parse().unwrap_or(500),
+                    String::new(),
+                    b"{}".to_vec(),
+                ),
+                (None, Some(tag)) if releases.join(&tag).is_dir() => {
+                    let mut names: Vec<String> = std::fs::read_dir(releases.join(&tag))?
+                        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect();
+                    names.sort();
+                    let assets: Vec<serde_json::Value> = names
+                        .iter()
+                        .map(|n| {
+                            serde_json::json!({
+                                "name": n,
+                                "browser_download_url": format!("{base}/download/{tag}/{n}"),
+                            })
+                        })
+                        .collect();
+                    let json = serde_json::json!({"tag_name": tag, "assets": assets});
+                    (200, String::new(), json.to_string().into_bytes())
+                }
+                _ => (404, String::new(), br#"{"message":"Not Found"}"#.to_vec()),
+            }
+        }
+        ["download", tag, name] if safe(tag) && safe(name) => (
+            302,
+            format!("Location: {base}/files/{tag}/{name}\r\n"),
+            Vec::new(),
+        ),
+        ["files", tag, name] if safe(tag) && safe(name) => {
+            let script = root.join("during-archive.sh");
+            if name.ends_with(".tar.gz") && script.exists() {
+                std::process::Command::new("sh").arg(&script).status()?;
+            }
+            let forced = std::fs::read_to_string(root.join("download-status")).ok();
+            if let Some(code) = forced {
+                let code = code.trim().parse().unwrap_or(500);
+                return respond(stream, code, "", b"");
+            }
+            match std::fs::read(releases.join(tag).join(name)) {
+                Ok(bytes) => (200, String::new(), bytes),
+                Err(_) => (404, String::new(), b"Not Found".to_vec()),
+            }
+        }
+        _ => (404, String::new(), b"Not Found".to_vec()),
+    };
+    respond(stream, status, &headers, &body)
+}
+
+fn respond(
+    mut out: std::net::TcpStream,
+    status: u16,
+    headers: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    write!(
+        out,
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
+        body.len()
+    )?;
+    out.write_all(body)?;
+    out.flush()
+}
+
 pub fn release_target() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",

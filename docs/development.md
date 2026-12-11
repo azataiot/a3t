@@ -6,7 +6,7 @@
 just check    # format, clippy, the tests and the private-words scan
 ```
 
-The tests run every command against real git repositories in temporary folders. Stand-ins replace `gh`, the hub client and the macOS keychain.
+The tests run every command against real git repositories in temporary folders. Stand-ins replace `gh`, the GitHub release API, the hub client and the macOS keychain.
 
 ## Publish a release
 

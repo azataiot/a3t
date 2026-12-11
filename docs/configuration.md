@@ -60,6 +60,7 @@ With no base override, w3 uses the current checkout’s `HEAD`.
 | `A3T_MACHINE` | the machine name that `az setup` records, in place of the short host name |
 | `A3T_AGENT` | the agent name on replies and hand-off records |
 | `A3T_RELEASE_REPO` | the `owner/name` repository for `az update` (build time in release builds, also run time in debug builds) |
+| `A3T_RELEASE_API` | the release API for `az update`, in place of `https://api.github.com` (debug builds only, for tests) |
 
 ## Where things live
 

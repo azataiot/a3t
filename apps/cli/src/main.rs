@@ -155,6 +155,11 @@ enum Command {
             help = "Print the installed and the latest version, change nothing"
         )]
         check: bool,
+        #[arg(
+            long,
+            help = "Download with gh instead of HTTPS, for a private release repo"
+        )]
+        gh: bool,
     },
     /// Agent hook: refuse a tool call that names an a3t key or a decrypted secret
     Guard,
@@ -268,8 +273,8 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
     if let Command::Hook { event } = &cli.command {
         return Ok(agents_cmd::run_hook(event));
     }
-    if let Command::Update { tag, check } = &cli.command {
-        return Ok(update::update(tag.as_deref(), *check)?.into());
+    if let Command::Update { tag, check, gh } = &cli.command {
+        return Ok(update::update(tag.as_deref(), *check, *gh)?.into());
     }
     if let Command::Config { action } = cli.command {
         let lines = match action {
