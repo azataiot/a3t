@@ -2,6 +2,7 @@ mod agents_cmd;
 mod assets;
 mod data_cmd;
 mod docs_cmd;
+mod remote_cmd;
 mod secrets_cmd;
 mod serve;
 mod server_cmd;
@@ -231,6 +232,11 @@ enum Command {
         #[arg(long)]
         token: Option<String>,
     },
+    /// Use an ag server for docs, comments and review: set it, log in, check it
+    Remote {
+        #[command(subcommand)]
+        action: remote_cmd::RemoteAction,
+    },
     /// The ag server's data folder: set it up, add people, manage tokens
     Server {
         /// The server's data folder (default: AG_SERVER_HOME, or ~/.ag/server)
@@ -393,6 +399,63 @@ fn main() -> ExitCode {
     }
 }
 
+// The commands that an ag server answers when this machine uses one. Any
+// other command, or a machine with no server, gets the Cli back.
+fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>, Cli>> {
+    let serves = matches!(
+        &cli.command,
+        Command::Review { .. }
+            | Command::Comments { .. }
+            | Command::Search { .. }
+            | Command::Docs {
+                action: docs_cmd::DocsAction::Get { .. } | docs_cmd::DocsAction::Put { .. }
+            }
+    );
+    if !serves {
+        return Ok(Err(cli));
+    }
+    let Some(remote) = ag_core::remote::Remote::configured()? else {
+        return Ok(Err(cli));
+    };
+    let lines = match cli.command {
+        Command::Review {
+            doc,
+            user,
+            project,
+            done,
+            poll,
+            timeout,
+        } => remote_cmd::review(
+            &remote,
+            cwd,
+            ReviewRequest {
+                doc,
+                user,
+                project,
+                done,
+                poll,
+                timeout,
+            },
+        )?,
+        Command::Comments {
+            doc,
+            user,
+            project,
+            action,
+        } => remote_cmd::comments(&remote, cwd, &doc, user, project, action)?,
+        Command::Search {
+            words,
+            limit,
+            kind,
+            disposition,
+            all,
+        } => remote_cmd::search(&remote, words, limit, kind, disposition, all)?,
+        Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
+        _ => unreachable!("only the served commands reach here"),
+    };
+    Ok(Ok(lines))
+}
+
 fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Guard = cli.command {
         return secrets_cmd::guard();
@@ -423,8 +486,16 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Server { data, action } = cli.command {
         return server_cmd::run(data, action);
     }
-    let home = Home::locate()?;
+    if let Command::Remote { action } = cli.command {
+        return Ok(remote_cmd::run(action)?.into());
+    }
     let cwd = std::env::current_dir()?;
+    // With an ag server, the doc commands go to it, and need no store.
+    let cli = match served(cli, &cwd)? {
+        Ok(lines) => return Ok(lines.into()),
+        Err(cli) => cli,
+    };
+    let home = Home::locate()?;
     let lines = match cli.command {
         Command::Setup {
             store_remote,
@@ -550,7 +621,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Worktree(_)
         | Command::Shell { .. }
         | Command::Migrate { .. }
-        | Command::Server { .. } => {
+        | Command::Server { .. }
+        | Command::Remote { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,

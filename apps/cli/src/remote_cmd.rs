@@ -1,0 +1,267 @@
+// `ag remote`: point this machine at an ag server, and the doc commands
+// that then go to the server instead of the store.
+
+use crate::docs_cmd::{
+    self, CommentAction, DocsAction, ReviewRequest, comment_lines, doc_project, ended_lines, flag,
+    read_input, round_lines, timed_out_lines, written_line,
+};
+use ag_core::remote::{self, Config, Remote, Review};
+use ag_core::{Error, Result};
+use clap::Subcommand;
+use std::io::IsTerminal;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+#[derive(Subcommand)]
+pub enum RemoteAction {
+    /// Use the ag server at this address for docs, comments and review
+    Set {
+        url: String,
+        /// This machine's name in the server's history, such as `dev`
+        #[arg(long)]
+        machine: Option<String>,
+    },
+    /// Save your token for the server: paste it when asked, or pipe it in
+    Login,
+    /// Show the server and who it takes this machine for
+    Status,
+    /// Forget this machine's tokens for the server
+    Logout,
+    /// Stop using the server: the doc commands use the store again
+    Unset,
+}
+
+pub fn run(action: RemoteAction) -> Result<Vec<String>> {
+    let dir = remote::dir()?;
+    match action {
+        RemoteAction::Set { url, machine } => {
+            let url = remote::check_url(&url)?;
+            let machine = match machine {
+                Some(machine) => machine,
+                None => ag_core::Home::locate()
+                    .and_then(|home| Ok(home.settings()?.machine))
+                    .map_err(|_| {
+                        Error::invalid("name this machine with --machine, such as --machine dev")
+                    })?,
+            };
+
+            remote::write_config(
+                &dir,
+                &Config {
+                    url: url.clone(),
+                    machine: machine.clone(),
+                },
+            )?;
+            Ok(vec![
+                format!("this machine ({machine}) now uses the ag server at {url}"),
+                "next: run `ag remote login` and paste your token".to_string(),
+            ])
+        }
+        RemoteAction::Login => {
+            if remote::read_config(&dir)?.is_none() && std::env::var(remote::URL_ENV).is_err() {
+                return Err(Error::new(
+                    "no ag server yet: run `ag remote set <url>` first",
+                ));
+            }
+            let token = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password("token: ")?
+            } else {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line
+            };
+            remote::save_token(&dir, &token)?;
+            let remote = configured()?;
+            match remote.whoami() {
+                Ok(me) => Ok(vec![format!(
+                    "signed in to {} as {}",
+                    remote.url, me.person
+                )]),
+                Err(e) => {
+                    remote::forget_tokens(&dir)?;
+                    Err(Error::new(format!("the token was not saved: {e}")))
+                }
+            }
+        }
+        RemoteAction::Status => {
+            let Some(config) = remote::read_config(&dir)? else {
+                return Ok(vec![
+                    "no ag server: the doc commands use the store".to_string(),
+                ]);
+            };
+            let remote =
+                Remote::configured()?.ok_or_else(|| Error::new("no ag server is configured"))?;
+            let me = remote.whoami()?;
+            Ok(vec![
+                format!("server: {}", remote.url),
+                format!("machine: {}", config.machine),
+                format!("you: {}", me.person),
+                format!("this shell writes as: {}", me.actor),
+            ])
+        }
+        RemoteAction::Logout => Ok(vec![if remote::forget_tokens(&dir)? {
+            "forgot this machine's tokens for the ag server".to_string()
+        } else {
+            "this machine had no token for the ag server".to_string()
+        }]),
+        RemoteAction::Unset => {
+            remote::forget_tokens(&dir)?;
+            Ok(vec![if remote::remove_config(&dir)? {
+                "this machine no longer uses an ag server".to_string()
+            } else {
+                "this machine had no ag server".to_string()
+            }])
+        }
+    }
+}
+
+fn configured() -> Result<Remote> {
+    Remote::configured()?.ok_or_else(|| Error::new("no ag server is configured"))
+}
+
+// The session-start hook of an agent: tell the server this session began,
+// so its writes carry the agent's own token from the first one.
+pub fn register(remote: &Remote) -> Vec<String> {
+    match remote.register_session() {
+        Ok(Some(_)) | Ok(None) => Vec::new(),
+        Err(e) => vec![format!(
+            "ag: cannot start this session on {}: {e}",
+            remote.url
+        )],
+    }
+}
+
+pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>> {
+    let project = doc_project(cwd, req.user, req.project.as_deref())?;
+    let flag = flag(req.user, req.project.as_deref());
+    let doc = req.doc;
+    if req.done {
+        let round = remote.review_done(project.as_deref(), &doc)?;
+        return Ok(vec![format!("answered round {round}")]);
+    }
+    let start = Instant::now();
+    let timeout = Duration::from_secs(req.timeout);
+    let poll = Duration::from_secs(req.poll.max(1));
+    loop {
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(timed_out_lines(&doc));
+        }
+        // The server holds each look open for up to a minute, so a wait
+        // costs one request a minute rather than one a poll.
+        match remote.review(project.as_deref(), &doc, left.min(Duration::from_secs(60))) {
+            Ok(Review::Round {
+                round,
+                threads,
+                questions,
+                warnings,
+            }) => {
+                for warning in &warnings {
+                    eprintln!("ag: cannot read {warning}");
+                }
+                return Ok(round_lines(&flag, &doc, &round, &threads, &questions));
+            }
+            Ok(Review::Ended { status }) => return Ok(ended_lines(&doc, &status)),
+            Ok(Review::Waiting) => {}
+            // A server that is down for a moment is waited out, as a
+            // failed sync is.
+            Err(e) if e.kind() == ag_core::ErrorKind::Other => {
+                eprintln!("ag: the wait could not reach the server: {e}");
+                std::thread::sleep(poll.min(timeout.saturating_sub(start.elapsed())));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub fn comments(
+    remote: &Remote,
+    cwd: &Path,
+    doc: &str,
+    user: bool,
+    project: Option<String>,
+    action: Option<CommentAction>,
+) -> Result<Vec<String>> {
+    let project = doc_project(cwd, user, project.as_deref())?;
+    match action {
+        None => {
+            let found = remote.comments(project.as_deref(), doc)?;
+            for bad in &found.unreadable {
+                eprintln!("ag: cannot read {bad}");
+            }
+            Ok(comment_lines(&found.questions, &found.threads))
+        }
+        Some(CommentAction::Add { text, quote }) => {
+            let id = remote.add_comment(project.as_deref(), doc, &quote, &text)?;
+            Ok(vec![format!("added comment {id}")])
+        }
+        Some(CommentAction::Reply { id, status, text }) => {
+            remote.reply(project.as_deref(), doc, &id, &status, &text)?;
+            Ok(vec![format!("replied to {id} ({status})")])
+        }
+    }
+}
+
+pub fn search(
+    remote: &Remote,
+    words: Vec<String>,
+    limit: usize,
+    kind: Option<String>,
+    disposition: Option<String>,
+    all: bool,
+) -> Result<Vec<String>> {
+    if disposition.is_some() {
+        return Err(Error::invalid(
+            "--disposition is not available with an ag server yet",
+        ));
+    }
+    let hits = remote.search(&words.join(" "), limit, kind.as_deref(), all)?;
+    if hits.is_empty() {
+        return Ok(vec!["No matches".to_string()]);
+    }
+    Ok(hits
+        .iter()
+        .flat_map(|h| {
+            let place = format!("{}/{}", h.project.as_deref().unwrap_or("user"), h.name);
+            [
+                format!("{place}  {}", h.title),
+                format!("  {}", h.snippet.replace(['[', ']'], "").replace('\n', " ")),
+            ]
+        })
+        .collect())
+}
+
+// `ag docs get` and `ag docs put` against the server. The other docs
+// actions work on a store only.
+pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
+    match action {
+        DocsAction::Get { doc, user, project } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let found = remote.doc(project.as_deref(), &doc)?;
+            eprintln!("revision: {}", found.revision);
+            print!("{}", found.text);
+            Ok(Vec::new())
+        }
+        DocsAction::Put {
+            doc,
+            file,
+            user,
+            project,
+            base,
+        } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let text = read_input(&file)?;
+            let put = remote.put_doc(project.as_deref(), &doc, &text, base.as_deref())?;
+            Ok(vec![written_line(
+                &doc,
+                put.created,
+                put.changed,
+                &put.revision,
+            )])
+        }
+        other => Err(Error::invalid(format!(
+            "`ag docs {}` works on a store, and this machine uses an ag server",
+            docs_cmd::action_name(&other)
+        ))),
+    }
+}

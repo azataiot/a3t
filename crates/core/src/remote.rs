@@ -1,0 +1,595 @@
+// The client side of an ag server: where it is, the person's token, and
+// the short-lived token of each agent session on this machine.
+//
+// Everything lives under ~/.ag (or AG_CLIENT_HOME): `client.toml` names the
+// server and this machine, `token` holds the person's token, and
+// `sessions/` keeps one file per agent session. The token files are 0600
+// and never enter a store. AG_SERVER_URL and AG_TOKEN override the files,
+// for a machine that keeps no token on disk.
+
+use crate::agent::Detected;
+use crate::comments::{QuestionAnswer, Round, Thread};
+use crate::{Error, Result};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const HOME_ENV: &str = "AG_CLIENT_HOME";
+pub const URL_ENV: &str = "AG_SERVER_URL";
+pub const TOKEN_ENV: &str = "AG_TOKEN";
+const CONFIG: &str = "client.toml";
+const TOKEN: &str = "token";
+const SESSIONS: &str = "sessions";
+// A session token is renewed this long before it dies, so a long wait does
+// not end with a refused answer.
+const RENEW_BEFORE: i64 = 10 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    pub url: String,
+    pub machine: String,
+}
+
+// The folder of this machine's client files.
+pub fn dir() -> Result<PathBuf> {
+    match std::env::var_os(HOME_ENV).filter(|v| !v.is_empty()) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(crate::home::user_home()?.join(".ag")),
+    }
+}
+
+// A token travels in a header, so it goes only over https, or plain http
+// to this machine itself.
+pub fn check_url(url: &str) -> Result<String> {
+    let url = url.trim().trim_end_matches('/');
+    let parsed = url::Url::parse(url)
+        .map_err(|e| Error::invalid(format!("{url:?} is not a web address: {e}")))?;
+    let local = matches!(
+        parsed.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+    );
+    match parsed.scheme() {
+        "https" => {}
+        "http" if local => {}
+        _ => {
+            return Err(Error::invalid(format!(
+                "{url} must start with https:// (plain http only reaches this machine)"
+            )));
+        }
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() || !parsed.username().is_empty() {
+        return Err(Error::invalid(format!(
+            "{url} must be the server's address alone"
+        )));
+    }
+    Ok(url.to_string())
+}
+
+pub fn read_config(dir: &Path) -> Result<Option<Config>> {
+    let path = dir.join(CONFIG);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|e| Error::new(format!("{} is not valid: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(&path, e)),
+    }
+}
+
+pub fn write_config(dir: &Path, config: &Config) -> Result<()> {
+    crate::server::actor::check_machine_name(&config.machine)?;
+    let url = check_url(&config.url)?;
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    let text = toml::to_string(&Config {
+        url,
+        machine: config.machine.clone(),
+    })
+    .map_err(|e| Error::new(e.to_string()))?;
+    crate::fs_util::write_atomic(&dir.join(CONFIG), text.as_bytes(), Some(0o644), true)
+}
+
+pub fn remove_config(dir: &Path) -> Result<bool> {
+    remove(&dir.join(CONFIG))
+}
+
+fn remove(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::io(path, e)),
+    }
+}
+
+pub fn save_token(dir: &Path, token: &str) -> Result<()> {
+    let token = token.trim();
+    if crate::server::token::kind_of(token) != Some(crate::server::token::Kind::Person) {
+        return Err(Error::invalid(
+            "that is not a person's token: it starts with agp_",
+        ));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    crate::fs_util::write_atomic(
+        &dir.join(TOKEN),
+        format!("{token}\n").as_bytes(),
+        Some(0o600),
+        true,
+    )
+}
+
+// Signing out forgets the person's token and every agent session's token
+// on this machine.
+pub fn forget_tokens(dir: &Path) -> Result<bool> {
+    let had = remove(&dir.join(TOKEN))?;
+    let sessions = dir.join(SESSIONS);
+    if let Ok(entries) = std::fs::read_dir(&sessions) {
+        for entry in entries.flatten() {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(had)
+}
+
+fn read_token(dir: &Path) -> Result<Option<String>> {
+    if let Some(token) = std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty()) {
+        return Ok(Some(token));
+    }
+    let path = dir.join(TOKEN);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(&path, e)),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedSession {
+    session: String,
+    token: String,
+    expires_at: i64,
+}
+
+// A client of one ag server. An agent with its own session id writes with
+// that session's token, which the client starts with the person's token
+// the first time; anything else writes as the person.
+pub struct Remote {
+    pub url: String,
+    pub machine: String,
+    dir: PathBuf,
+    person_token: String,
+    agent: Option<Detected>,
+    http: ureq::Agent,
+}
+
+impl Remote {
+    // The configured server, if this machine has one.
+    pub fn configured() -> Result<Option<Remote>> {
+        let dir = dir()?;
+        let config = read_config(&dir)?;
+        let env_url = std::env::var(URL_ENV).ok().filter(|u| !u.is_empty());
+        let (url, machine) = match (env_url, config) {
+            (Some(url), config) => {
+                let machine = config
+                    .map(|c| c.machine)
+                    .unwrap_or_else(|| "unknown".into());
+                (url, machine)
+            }
+            (None, Some(config)) => (config.url, config.machine),
+            (None, None) => return Ok(None),
+        };
+        let url = check_url(&url)?;
+        let person_token = read_token(&dir)?.ok_or_else(|| {
+            Error::new(format!(
+                "this machine uses the ag server at {url}, but has no token: run `ag remote login`"
+            ))
+        })?;
+        Ok(Some(Remote {
+            url,
+            machine,
+            dir,
+            person_token,
+            agent: crate::agent::from_env().agent,
+            http: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_connect(Some(Duration::from_secs(15)))
+                .timeout_global(Some(Duration::from_secs(120)))
+                .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .new_agent(),
+        }))
+    }
+
+    // Who the server takes this client for.
+    pub fn whoami(&self) -> Result<Whoami> {
+        self.get("/whoami")
+    }
+
+    pub fn search(
+        &self,
+        text: &str,
+        limit: usize,
+        kind: Option<&str>,
+        all: bool,
+    ) -> Result<Vec<Hit>> {
+        let mut path = format!("/search?q={}&limit={limit}", encode(text));
+        if let Some(kind) = kind {
+            path.push_str(&format!("&kind={}", encode(kind)));
+        }
+        if all {
+            path.push_str("&all=true");
+        }
+        self.get(&path)
+    }
+
+    pub fn doc(&self, project: Option<&str>, doc: &str) -> Result<DocText> {
+        self.get(&doc_path(project, doc)?)
+    }
+
+    pub fn put_doc(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        text: &str,
+        base: Option<&str>,
+    ) -> Result<DocWritten> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            text: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base: Option<&'a str>,
+        }
+        self.send("PUT", &doc_path(project, doc)?, &Body { text, base })
+    }
+
+    pub fn comments(&self, project: Option<&str>, doc: &str) -> Result<Comments> {
+        self.get(&format!("{}/comments", doc_path(project, doc)?))
+    }
+
+    pub fn add_comment(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        quote: &str,
+        body: &str,
+    ) -> Result<String> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            id: &'a str,
+            quote: &'a str,
+            body: &'a str,
+        }
+        #[derive(Deserialize)]
+        struct Added {
+            id: String,
+        }
+        // The id is made here, so a comment sent again after a lost
+        // answer is the same comment.
+        let id = crate::comments::new_id();
+        let path = format!("{}/comments", doc_path(project, doc)?);
+        self.send::<Added>(
+            "POST",
+            &path,
+            &Body {
+                id: &id,
+                quote,
+                body,
+            },
+        )
+        .map(|a| a.id)
+    }
+
+    pub fn reply(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        to: &str,
+        status: &str,
+        body: &str,
+    ) -> Result<()> {
+        crate::comments::check_id(to)?;
+        #[derive(Serialize)]
+        struct Body<'a> {
+            status: &'a str,
+            body: &'a str,
+        }
+        let path = format!("{}/comments/{to}/replies", doc_path(project, doc)?);
+        self.send::<serde_json::Value>("POST", &path, &Body { status, body })
+            .map(drop)
+    }
+
+    // One look for a round, which the server holds open for up to `wait`.
+    pub fn review(&self, project: Option<&str>, doc: &str, wait: Duration) -> Result<Review> {
+        let path = format!("{}/review?wait={}", doc_path(project, doc)?, wait.as_secs());
+        self.get(&path)
+    }
+
+    pub fn review_done(&self, project: Option<&str>, doc: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Answered {
+            round: String,
+        }
+        let path = format!("{}/review/done", doc_path(project, doc)?);
+        self.send::<Answered>("POST", &path, &serde_json::json!({}))
+            .map(|a| a.round)
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.call("GET", path, None)
+    }
+
+    fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T> {
+        let body = serde_json::to_string(body).map_err(|e| Error::new(e.to_string()))?;
+        self.call(method, path, Some(body))
+    }
+
+    fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<T> {
+        let token = self.token()?;
+        let (status, text) = self.raw(method, path, &token, body.clone())?;
+        // A session token the server no longer takes, such as one whose
+        // session a person ended, is dropped and started again once.
+        let (status, text) = if status == 401 && token != self.person_token {
+            self.drop_session();
+            let token = self.token()?;
+            self.raw(method, path, &token, body)?
+        } else {
+            (status, text)
+        };
+        if (200..300).contains(&status) {
+            return serde_json::from_str(&text).map_err(|e| {
+                Error::new(format!(
+                    "the ag server at {} sent an answer ag cannot read: {e}",
+                    self.url
+                ))
+            });
+        }
+        Err(answer_error(status, &text, &self.url))
+    }
+
+    fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String)> {
+        let url = format!("{}/api/v1{path}", self.url);
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/json");
+        if body.is_some() {
+            request = request.header("Content-Type", "application/json");
+        }
+        let request = request
+            .body(body.unwrap_or_default())
+            .map_err(|e| Error::new(e.to_string()))?;
+        let mut response = self
+            .http
+            .run(request)
+            .map_err(|e| Error::new(format!("cannot reach the ag server at {}: {e}", self.url)))?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| Error::new(format!("cannot read the answer of {}: {e}", self.url)))?;
+        Ok((status, text))
+    }
+
+    // The token for this call: the agent session's, started when needed,
+    // or the person's.
+    fn token(&self) -> Result<String> {
+        let Some((agent, harness)) = self.agent_session() else {
+            return Ok(self.person_token.clone());
+        };
+        let path = self.session_file(&agent, &harness);
+        let now = crate::server::db::now();
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(cached) = serde_json::from_str::<CachedSession>(&text)
+            && cached.expires_at - RENEW_BEFORE > now
+        {
+            return Ok(cached.token);
+        }
+        let started = self.start_session(&agent, &harness)?;
+        let text = serde_json::to_string(&started).map_err(|e| Error::new(e.to_string()))?;
+        std::fs::create_dir_all(self.dir.join(SESSIONS))
+            .map_err(|e| Error::io(&self.dir.join(SESSIONS), e))?;
+        crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true)?;
+        Ok(started.token)
+    }
+
+    fn agent_session(&self) -> Option<(String, String)> {
+        let agent = self.agent.as_ref()?;
+        let harness = agent.session.clone()?;
+        Some((agent.name.clone(), harness))
+    }
+
+    fn session_file(&self, agent: &str, harness: &str) -> PathBuf {
+        // The harness id is checked by the agent detection: letters,
+        // digits and - _ . : only.
+        let name: String = format!("{agent}-{harness}")
+            .chars()
+            .map(|c| if c == ':' { '_' } else { c })
+            .collect();
+        self.dir.join(SESSIONS).join(format!("{name}.json"))
+    }
+
+    fn drop_session(&self) {
+        if let Some((agent, harness)) = self.agent_session() {
+            let _ = remove(&self.session_file(&agent, &harness));
+        }
+    }
+
+    fn start_session(&self, agent: &str, harness: &str) -> Result<CachedSession> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            agent: &'a str,
+            machine: &'a str,
+            harness_session: &'a str,
+        }
+        let body = serde_json::to_string(&Body {
+            agent,
+            machine: &self.machine,
+            harness_session: harness,
+        })
+        .map_err(|e| Error::new(e.to_string()))?;
+        let (status, text) = self.raw("POST", "/sessions", &self.person_token, Some(body))?;
+        if status != 201 {
+            return Err(answer_error(status, &text, &self.url));
+        }
+        serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))
+    }
+
+    // Starts this agent's session now, so the server lists it from the
+    // start. Nothing to do outside an agent's session.
+    pub fn register_session(&self) -> Result<Option<String>> {
+        let Some((agent, harness)) = self.agent_session() else {
+            return Ok(None);
+        };
+        self.token()?;
+        let path = self.session_file(&agent, &harness);
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let cached: CachedSession =
+            serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))?;
+        Ok(Some(cached.session))
+    }
+}
+
+fn answer_error(status: u16, text: &str, url: &str) -> Error {
+    #[derive(Deserialize)]
+    struct Problem {
+        error: String,
+    }
+    let message = serde_json::from_str::<Problem>(text)
+        .map(|p| p.error)
+        .unwrap_or_else(|_| format!("the ag server at {url} answered {status}"));
+    match status {
+        400 => Error::invalid(message),
+        401 => Error::permission(format!(
+            "the ag server at {url} does not take this machine's token: run `ag remote login` with a new one"
+        )),
+        403 => Error::permission(message),
+        404 => Error::not_found(message),
+        409 => Error::conflict(message),
+        _ => Error::new(message),
+    }
+}
+
+fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
+    crate::docs::check_part(doc)?;
+    Ok(match project {
+        Some(project) => {
+            crate::docs::check_part(project)?;
+            format!("/p/{project}/docs/{doc}")
+        }
+        None => format!("/u/docs/{doc}"),
+    })
+}
+
+fn encode(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Whoami {
+    pub person: String,
+    pub agent: Option<String>,
+    pub machine: Option<String>,
+    pub session: Option<String>,
+    pub actor: String,
+    pub author: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Hit {
+    pub project: Option<String>,
+    pub name: String,
+    pub title: String,
+    pub kind: String,
+    pub status: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocText {
+    pub project: Option<String>,
+    pub name: String,
+    pub title: String,
+    pub revision: String,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocWritten {
+    pub revision: String,
+    pub created: bool,
+    pub changed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Comments {
+    pub threads: Vec<Thread>,
+    pub questions: Vec<QuestionAnswer>,
+    pub unreadable: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Review {
+    Round {
+        round: Box<Round>,
+        threads: Vec<Thread>,
+        questions: Vec<QuestionAnswer>,
+        warnings: Vec<String>,
+    },
+    Ended {
+        status: String,
+    },
+    Waiting,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_goes_only_over_https_or_to_this_machine() {
+        assert_eq!(
+            check_url("https://ag.example.org/").unwrap(),
+            "https://ag.example.org"
+        );
+        assert!(check_url("http://127.0.0.1:3420").is_ok());
+        assert!(check_url("http://localhost:3420").is_ok());
+        assert!(check_url("http://ag.example.org").is_err());
+        assert!(check_url("https://ag.example.org/?x=1").is_err());
+        assert!(check_url("https://me@ag.example.org").is_err());
+        assert!(check_url("ag.example.org").is_err());
+    }
+
+    #[test]
+    fn only_a_persons_token_is_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let token = format!("agp_{}", "a".repeat(64));
+        assert!(save_token(tmp.path(), &format!("aga_{}", "a".repeat(64))).is_err());
+        save_token(tmp.path(), &token).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(tmp.path().join(TOKEN))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(forget_tokens(tmp.path()).unwrap());
+        assert!(!forget_tokens(tmp.path()).unwrap());
+    }
+}

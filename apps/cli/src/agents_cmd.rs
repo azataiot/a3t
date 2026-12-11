@@ -95,13 +95,23 @@ pub fn run_hook(event: &HookEvent) -> Outcome {
         let start = std::env::current_dir()?;
         Ok((home, hook::session_folder(&hook_input(), start)))
     });
-    let lines = match (located, event) {
+    // A machine that uses an ag server starts the agent's session there,
+    // and may have no store at all.
+    let remote = ag_core::remote::Remote::configured();
+    let mut lines = match (&remote, event) {
+        (Ok(Some(remote)), HookEvent::SessionStart { .. }) => crate::remote_cmd::register(remote),
+        (Err(e), _) => vec![format!("ag: {e}")],
+        _ => Vec::new(),
+    };
+    let uses_server = !matches!(remote, Ok(None));
+    lines.extend(match (located, event) {
+        (Err(_), _) if uses_server => Vec::new(),
         (Err(e), _) => vec![format!("a3t: {e}")],
         (Ok((home, cwd)), HookEvent::SessionStart { file_pane_hint }) => {
             hook::session_start(&home, &cwd, *file_pane_hint)
         }
         (Ok((home, cwd)), HookEvent::Stop) => hook::stop(&home, &cwd),
-    };
+    });
     Outcome { lines, code: 0 }
 }
 
