@@ -54,6 +54,7 @@ name = "ag-core"
 version = "0.9.0"
 dependencies = [
  "age",
+ "getrandom 0.4.3",
  "jsonschema",
  "libc",
  "nix",

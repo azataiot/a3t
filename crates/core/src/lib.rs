@@ -26,6 +26,7 @@ pub mod rules;
 pub mod screen;
 pub mod search;
 pub mod secrets;
+pub mod server;
 pub mod setup;
 pub mod sheets;
 pub mod signal;

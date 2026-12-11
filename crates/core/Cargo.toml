@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 age = "0.13.0"
+getrandom = "0.4"
 jsonschema = { version = "0.64.1", default-features = false }
 libc = "0.2.191"
 nix = { version = "0.32.0", default-features = false, features = ["signal"] }
