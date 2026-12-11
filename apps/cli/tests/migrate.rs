@@ -23,7 +23,7 @@ fn installed_as(s: &Sandbox, name: &str) -> PathBuf {
 #[test]
 fn ag_toml_comes_before_az_toml_and_az_toml_still_works_alone() {
     let s = Sandbox::new();
-    let repo = s.repo("work", TOML);
+    let repo = s.repo("work", TOML).canonicalize().unwrap();
     let out = ag(&s, &repo, &["config", "check"]);
     assert_ok(&out);
     assert_eq!(stdout(&out), repo.join("az.toml").display().to_string());
@@ -37,7 +37,7 @@ fn ag_toml_comes_before_az_toml_and_az_toml_still_works_alone() {
 #[test]
 fn migrate_shows_the_rename_first_and_makes_it_with_yes() {
     let s = Sandbox::new();
-    let repo = s.repo("work", TOML);
+    let repo = s.repo("work", TOML).canonicalize().unwrap();
     s.git(&repo, &["add", "az.toml"]);
     s.git(&repo, &["commit", "-qm", "project file"]);
 
@@ -81,7 +81,7 @@ fn migrate_shows_the_rename_first_and_makes_it_with_yes() {
 #[test]
 fn migrate_keep_copies_and_leaves_az_toml() {
     let s = Sandbox::new();
-    let repo = s.repo("work", TOML);
+    let repo = s.repo("work", TOML).canonicalize().unwrap();
     let out = ag(&s, &repo, &["migrate", "--yes", "--keep"]);
     assert_ok(&out);
     assert_eq!(std::fs::read_to_string(repo.join("ag.toml")).unwrap(), TOML);
@@ -98,7 +98,7 @@ fn migrate_keep_copies_and_leaves_az_toml() {
 fn az_migrate_adds_an_ag_link_beside_az() {
     let s = Sandbox::new();
     let az = installed_as(&s, "az");
-    let repo = s.repo("work", TOML);
+    let repo = s.repo("work", TOML).canonicalize().unwrap();
     std::fs::rename(repo.join("az.toml"), repo.join("ag.toml")).unwrap();
     let ag_link = az.with_file_name("ag");
 
