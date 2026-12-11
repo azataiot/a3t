@@ -1,0 +1,254 @@
+// An optional access token for the web view. Without one the server answers
+// every request, as before. With one, a request passes only when it carries
+// the token as a bearer header or the cookie that a login link sets.
+//
+// A login link is any page address with `?az_token=<token>`. The server sets
+// the cookie and sends the browser on to the same address without the token,
+// so the token does not stay in the address bar or the history.
+
+use super::fail;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+pub(crate) use a3t_core::signal::TOKEN_ENV as ENV;
+pub(super) const QUERY: &str = "az_token";
+const COOKIE: &str = "a3t_token";
+const MIN_LEN: usize = 16;
+const COOKIE_MAX_AGE: u32 = 365 * 24 * 60 * 60;
+
+pub(super) struct Access {
+    token: [u8; 32],
+    cookie: String,
+}
+
+impl Access {
+    pub(super) fn new(token: &str) -> a3t_core::Result<Access> {
+        if token.len() < MIN_LEN
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        {
+            return Err(a3t_core::Error::invalid(format!(
+                "the access token must have at least {MIN_LEN} characters, each a letter, a digit or one of -._~ (try `openssl rand -hex 32`)"
+            )));
+        }
+        Ok(Access {
+            token: digest(token.as_bytes()),
+            cookie: cookie_value(token),
+        })
+    }
+
+    fn token_matches(&self, candidate: &str) -> bool {
+        same(&self.token, &digest(candidate.as_bytes()))
+    }
+
+    fn cookie_matches(&self, candidate: &str) -> bool {
+        same(
+            &digest(self.cookie.as_bytes()),
+            &digest(candidate.as_bytes()),
+        )
+    }
+
+    fn allows(&self, headers: &HeaderMap) -> bool {
+        let bearer = headers
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(bearer_token)
+            .any(|t| self.token_matches(t));
+        bearer || cookies(headers).any(|c| self.cookie_matches(c))
+    }
+}
+
+// The cookie holds a value derived from the token, not the token itself, so
+// a cookie that leaks cannot be used as a bearer header.
+fn cookie_value(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"a3t serve cookie\0");
+    hasher.update(token.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+// Both sides are digests of the same length, so the time taken does not
+// depend on where they first differ.
+fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
+}
+
+fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, rest) = value.trim().split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| rest.trim())
+        .filter(|t| !t.is_empty())
+}
+
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == COOKIE).then_some(value)
+        })
+}
+
+// The query value of the login link, and the address without it.
+fn login_link(uri: &Uri) -> Option<(String, String)> {
+    let query = uri.query()?;
+    let mut token = None;
+    let mut kept = Vec::new();
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some((QUERY, value)) => {
+                token = Some(
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                );
+            }
+            _ if pair == QUERY => token = Some(String::new()),
+            _ => kept.push(pair),
+        }
+    }
+    let token = token?;
+    let mut target = uri.path().to_string();
+    if !kept.is_empty() {
+        target.push('?');
+        target.push_str(&kept.join("&"));
+    }
+    Some((token, target))
+}
+
+fn refused() -> Response {
+    let mut response = fail(
+        StatusCode::UNAUTHORIZED,
+        "this web view needs its access token: open a page once with ?az_token=<token> added to the address, or send the token as a bearer header",
+    );
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer realm=\"a3t\""),
+    );
+    response
+}
+
+pub(super) async fn require(
+    access: Arc<Option<Access>>,
+    listen: Arc<String>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(access) = access.as_ref() else {
+        return next.run(req).await;
+    };
+    let login = matches!(*req.method(), Method::GET | Method::HEAD)
+        .then(|| login_link(req.uri()))
+        .flatten();
+    if let Some((token, target)) = login {
+        if !access.token_matches(&token) {
+            return refused();
+        }
+        // A named host is reached only through the TLS proxy, so its cookie
+        // can be Secure and sent from sandboxed pages too. The plain http
+        // listen address leaves SameSite to the browser.
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let extra = if host.eq_ignore_ascii_case(&listen) {
+            ""
+        } else {
+            "; Secure; SameSite=None"
+        };
+        let cookie = format!(
+            "{COOKIE}={}; Path=/; HttpOnly; Max-Age={COOKIE_MAX_AGE}{extra}",
+            access.cookie
+        );
+        let mut response = StatusCode::SEE_OTHER.into_response();
+        let headers = response.headers_mut();
+        if let (Ok(location), Ok(cookie)) = (
+            HeaderValue::from_str(&target),
+            HeaderValue::from_str(&cookie),
+        ) {
+            headers.insert(header::LOCATION, location);
+            headers.insert(header::SET_COOKIE, cookie);
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
+        return refused();
+    }
+    if access.allows(req.headers()) {
+        next.run(req).await
+    } else {
+        refused()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "0123456789abcdef-good";
+
+    #[test]
+    fn short_or_odd_tokens_are_refused() {
+        assert!(Access::new("short").is_err());
+        assert!(Access::new("0123456789abcdef with space").is_err());
+        assert!(Access::new("0123456789abcdef;x").is_err());
+        assert!(Access::new(TOKEN).is_ok());
+    }
+
+    #[test]
+    fn bearer_and_cookie_are_checked() {
+        let access = Access::new(TOKEN).unwrap();
+        let mut headers = HeaderMap::new();
+        assert!(!access.allows(&headers));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("bearer {TOKEN}")).unwrap(),
+        );
+        assert!(access.allows(&headers));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer 0123456789abcdef-bad"),
+        );
+        assert!(!access.allows(&headers));
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("x=1; {COOKIE}={}", access.cookie)).unwrap(),
+        );
+        assert!(access.allows(&headers));
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{COOKIE}={TOKEN}")).unwrap(),
+        );
+        assert!(!access.allows(&headers), "the raw token is not the cookie");
+    }
+
+    #[test]
+    fn the_login_link_drops_only_the_token() {
+        let uri: Uri = "/p/a?x=1&az_token=abc%2Dd&y=2".parse().unwrap();
+        assert_eq!(
+            login_link(&uri),
+            Some(("abc-d".to_string(), "/p/a?x=1&y=2".to_string()))
+        );
+        let uri: Uri = "/?az_token=abc".parse().unwrap();
+        assert_eq!(login_link(&uri), Some(("abc".to_string(), "/".to_string())));
+        let uri: Uri = "/p/a?x=1".parse().unwrap();
+        assert_eq!(login_link(&uri), None);
+    }
+}

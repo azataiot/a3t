@@ -5254,3 +5254,304 @@ fn uyghur_docs_serve_bundled_fonts_and_dir_auto() {
         assert!(bytes.starts_with(b"wOF2"), "invalid woff2 magic: {href}");
     }
 }
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+fn serve_env(s: &Sandbox, machine: &str, token: &str) -> Server {
+    let mut child = s
+        .command(
+            env!("CARGO_BIN_EXE_az"),
+            machine,
+            &s.root,
+            &["serve", "--listen", "127.0.0.1:0"],
+        )
+        .env("A3T_SERVE_TOKEN", token)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("listening on ")
+        .unwrap()
+        .to_string();
+    Server {
+        child,
+        base: format!("http://{addr}"),
+    }
+}
+
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn request(server: &Server, method: &str, path: &str, headers: &[(&str, &str)]) -> Answer {
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let url = format!("{}{path}", server.base);
+    let resp = if method == "POST" {
+        let mut req = agent.post(&url).header("Origin", &server.base);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.send_form([("quote", ""), ("body", "Why?")])
+    } else {
+        let mut req = agent.get(&url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.call()
+    }
+    .unwrap();
+    Answer {
+        status: resp.status().as_u16(),
+        headers: resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_server_without_a_token_answers_every_request_as_before() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "plan-x",
+        "plan",
+        "draft",
+        "# Plan X",
+    );
+    let server = serve(&s, "alpha");
+    assert_eq!(get(&server, "/").0, 200);
+    assert_eq!(get(&server, "/p/myapp/docs/plan-x").0, 200);
+    let bogus = request(&server, "GET", "/", &[("Authorization", "Bearer nope")]);
+    assert_eq!(bogus.status, 200);
+    assert!(bogus.header("set-cookie").is_none());
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan-x",
+            &[("quote", ""), ("body", "Why?")]
+        ),
+        303
+    );
+    assert_eq!(signal(&server), 202);
+}
+
+#[test]
+fn a_token_is_required_on_every_route_as_a_bearer_header() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "plan-x",
+        "plan",
+        "draft",
+        "# Plan X",
+    );
+    let server = serve_with(&s, "alpha", &["--token", TOKEN]);
+    let bearer = format!("Bearer {TOKEN}");
+    let good = [("Authorization", bearer.as_str())];
+    let bad = [("Authorization", "Bearer 0123456789abcdef0123456789abcdeX")];
+
+    for path in [
+        "/",
+        "/p/myapp",
+        "/p/myapp/docs/plan-x",
+        "/search",
+        "/ui-feedback",
+    ] {
+        let refused = request(&server, "GET", path, &[]);
+        assert_eq!(refused.status, 401, "{path}");
+        assert_eq!(
+            refused.header("www-authenticate"),
+            Some("Bearer realm=\"a3t\""),
+            "{path}"
+        );
+        assert_eq!(request(&server, "GET", path, &bad).status, 401, "{path}");
+        assert_eq!(request(&server, "GET", path, &good).status, 200, "{path}");
+    }
+    let (_, page) = get(&server, "/p/myapp/docs/plan-x");
+    assert!(!page.contains("Plan X"), "{page}");
+
+    assert_eq!(
+        request(&server, "POST", "/p/myapp/docs/plan-x", &[]).status,
+        401
+    );
+    assert!(
+        !s.a3t_home("alpha")
+            .join("projects/myapp/docs/plan-x/comments")
+            .exists()
+    );
+    assert_eq!(
+        request(&server, "POST", "/p/myapp/docs/plan-x", &good).status,
+        303
+    );
+    assert!(comment_files(&s.a3t_home("alpha"), "plan-x").contains("Why?"));
+    assert_eq!(signal(&server), 401);
+    assert_eq!(request(&server, "POST", "/sync", &good).status, 202);
+}
+
+#[test]
+fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "plan-x",
+        "plan",
+        "draft",
+        "# Plan X",
+    );
+    let server = serve_env(&s, "alpha", TOKEN);
+
+    let wrong = request(
+        &server,
+        "GET",
+        "/p/myapp?az_token=0123456789abcdef0123456789abcdeX",
+        &[],
+    );
+    assert_eq!(wrong.status, 401);
+    assert!(wrong.header("set-cookie").is_none());
+
+    let login = request(
+        &server,
+        "GET",
+        &format!("/p/myapp?status=any&az_token={TOKEN}"),
+        &[],
+    );
+    assert_eq!(login.status, 303);
+    assert_eq!(login.header("location"), Some("/p/myapp?status=any"));
+    let set = login.header("set-cookie").unwrap().to_string();
+    assert!(
+        set.starts_with("a3t_token=") && set.contains("HttpOnly"),
+        "{set}"
+    );
+    assert!(!set.contains(TOKEN), "the cookie holds no raw token: {set}");
+    assert!(
+        !set.contains("Secure"),
+        "plain http keeps the cookie usable: {set}"
+    );
+    let cookie = set.split(';').next().unwrap().to_string();
+
+    let page = request(
+        &server,
+        "GET",
+        "/p/myapp?status=any",
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(page.status, 200);
+    assert_eq!(
+        request(
+            &server,
+            "POST",
+            "/p/myapp/docs/plan-x",
+            &[("Cookie", &cookie)]
+        )
+        .status,
+        303
+    );
+    assert_eq!(
+        request(&server, "GET", "/", &[("Cookie", "a3t_token=forged")]).status,
+        401
+    );
+    assert_eq!(
+        request(
+            &server,
+            "GET",
+            "/",
+            &[("Cookie", &format!("a3t_token={TOKEN}"))]
+        )
+        .status,
+        401
+    );
+}
+
+#[test]
+fn a_named_host_gets_a_secure_cookie() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let server = serve_with(
+        &s,
+        "alpha",
+        &["--token", TOKEN, "--allow-host", "a3t.example"],
+    );
+    let login = request(
+        &server,
+        "GET",
+        &format!("/?az_token={TOKEN}"),
+        &[("Host", "a3t.example")],
+    );
+    assert_eq!(login.status, 303);
+    let set = login.header("set-cookie").unwrap();
+    assert!(
+        set.contains("Secure") && set.contains("SameSite=None"),
+        "{set}"
+    );
+}
+
+#[test]
+fn a_weak_token_stops_the_server() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let out = s.az(
+        "alpha",
+        &s.root,
+        &["serve", "--listen", "127.0.0.1:0", "--token", "short"],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("at least 16 characters"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_sync_tells_a_host_that_needs_a_token_when_the_machine_has_it() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let server = serve_env(&s, "east", TOKEN);
+    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &server.base]));
+
+    write(&s.a3t_home("east").join("user/docs/one.md"), "one\n");
+    let out = s.az("east", &s.root, &["sync"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("the host answered 401"),
+        "{}",
+        stdout(&out)
+    );
+
+    write(&s.a3t_home("east").join("user/docs/two.md"), "two\n");
+    let out = s
+        .command(env!("CARGO_BIN_EXE_az"), "east", &s.root, &["sync"])
+        .env("A3T_SERVE_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    assert!(!stdout(&out).contains("not told"), "{}", stdout(&out));
+}

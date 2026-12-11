@@ -6,6 +6,26 @@ az serve --listen 127.0.0.1:3410 --allow-host a3t.example
 
 `serve` shows the docs, sheets and pages of the store, and takes comments on docs. It answers only its listen address and each host name that `--allow-host` gives.
 
+## Access token
+
+By default the web view has no login. To require one shared token on every request, set it in the environment of `serve`:
+
+```bash
+export A3T_SERVE_TOKEN="$(openssl rand -hex 32)"
+az serve --listen 127.0.0.1:3410 --allow-host a3t.example
+```
+
+`--token <token>` does the same, but other users of the host can see a command line, so the environment is the better place. A token has at least 16 characters, each a letter, a digit or one of `-._~`. With no token, `serve` answers every request as before.
+
+A request passes in one of two ways:
+
+- **Bearer header**: `Authorization: Bearer <token>`, for scripts and tools.
+- **Login link**: open any page once with `?az_token=<token>` added, such as `https://a3t.example/?az_token=<token>`. The server sets a cookie and sends the browser on to the same address without the token. The cookie lasts a year. Open the link once on each host name, `--pages-host` too.
+
+Any other request gets status 401. On a named host the cookie is `Secure`, so it works only through the TLS proxy. On the plain listen address the cookie has no `SameSite` value, and a browser that treats that as `Lax`, such as Chrome, may not send it for the files that a sandboxed page or doc file loads. Use a named host when you view such pages.
+
+`az sync` on another machine tells the host with the same token when that machine has `A3T_SERVE_TOKEN` set. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
+
 Name the address of the web view one time, on any machine. It goes to the store, so every machine has it after a sync:
 
 ```bash

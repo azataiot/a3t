@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* `az serve --token` (or `A3T_SERVE_TOKEN`) requires an access token on every request, as a bearer header or a cookie from a login link. Off by default.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
 ## [0.7.1](https://github.com/azataiot/a3t/compare/v0.7.0...v0.7.1) (2026-12-08)
