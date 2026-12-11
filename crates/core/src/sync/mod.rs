@@ -46,7 +46,12 @@ const PUSH_ATTEMPTS: usize = 3;
 // two versions of az could write differently, and it covers the replay
 // worktree too. Docs, rules and skills keep the plain merge: a conflict there
 // still stops the sync and names the file.
-pub const MERGE_ATTRIBUTES: [&str; 2] = [
+//
+// The store's .gitignore is a list that sync adds missing lines to, at the
+// end. Two machines on different versions of az add different lines there,
+// which is the same conflict, so it takes the union merge too.
+pub const MERGE_ATTRIBUTES: [&str; 3] = [
+    "/.gitignore merge=union",
     "/memory/**/*.md merge=union",
     "/projects/*/memory/**/*.md merge=union",
 ];

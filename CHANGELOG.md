@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-* Sync keeps the lines of both machines when they add to the same agent memory file, instead of stopping on a conflict.
+* Sync keeps the lines of both machines when they add to the same agent memory file, instead of stopping on a conflict. The same holds for the lines that different versions of az add to the store's `.gitignore`.
+* A conflict in the store no longer stops the vault from syncing.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
 ## [0.7.1](https://github.com/azataiot/a3t/compare/v0.7.0...v0.7.1) (2026-12-08)

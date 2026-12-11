@@ -481,6 +481,29 @@ fn lines_that_two_machines_add_to_one_memory_file_both_arrive() {
 }
 
 #[test]
+fn ignore_lines_that_two_machines_add_both_arrive() {
+    let s = Sandbox::new();
+    s.setup("east");
+    s.setup("west");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    // Two versions of az that each add a line of their own to the list.
+    for (machine, line) in [("east", "/east-only\n"), ("west", "/west-only\n")] {
+        let path = s.a3t_home(machine).join(".gitignore");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(line);
+        std::fs::write(&path, text).unwrap();
+    }
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    let merged = std::fs::read_to_string(s.a3t_home("west").join(".gitignore")).unwrap();
+    assert!(
+        merged.contains("/east-only") && merged.contains("/west-only"),
+        "{merged}"
+    );
+}
+
+#[test]
 fn sync_never_stages_files_outside_a3t_paths() {
     let s = Sandbox::new();
     s.setup("east");
