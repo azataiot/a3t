@@ -1,5 +1,5 @@
 use super::docs::{doc_page, href_path};
-use super::{App, Shared, blocking};
+use super::{App, Shared, Viewer, blocking};
 use ag_core::docs::{Doc, Scope};
 use ag_core::{Error, Result, docs, sheets};
 use axum::Json;
@@ -13,16 +13,18 @@ use url::Url;
 
 pub(super) async fn project_preview(
     State(app): Shared,
+    viewer: Viewer,
     Path((project, name, asset)): Path<(String, String, String)>,
 ) -> Response {
-    blocking(move || doc_page(&app, Scope::Project(&project), &name, Some(&asset))).await
+    blocking(move || doc_page(&app, &viewer, Scope::Project(&project), &name, Some(&asset))).await
 }
 
 pub(super) async fn user_preview(
     State(app): Shared,
+    viewer: Viewer,
     Path((name, asset)): Path<(String, String)>,
 ) -> Response {
-    blocking(move || doc_page(&app, Scope::User, &name, Some(&asset))).await
+    blocking(move || doc_page(&app, &viewer, Scope::User, &name, Some(&asset))).await
 }
 
 pub(super) struct FilePreview {

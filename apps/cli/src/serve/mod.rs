@@ -1,6 +1,8 @@
 mod access;
+mod api;
 mod docs;
 mod feedback;
+mod identity;
 mod inspector;
 mod pages;
 mod search;
@@ -18,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 pub(crate) use access::ENV as TOKEN_ENV;
+pub(crate) use identity::Viewer;
 
 pub(crate) fn serve(
     home: Home,
@@ -25,11 +28,21 @@ pub(crate) fn serve(
     allow_hosts: &[String],
     pages_host: Option<&str>,
     token: Option<&str>,
+    server: Option<ag_core::server::Server>,
 ) -> ag_core::Result<()> {
     let access = Arc::new(token.map(access::Access::new).transpose()?);
-    let owner = ag_core::user_settings::UserSettings::load()?
-        .owner()
-        .to_string();
+    // An ag server knows who writes from each request's token; a store's
+    // web view writes as the store's owner.
+    let server = server
+        .map(identity::ServerMode::open)
+        .transpose()?
+        .map(Arc::new);
+    let owner = match server {
+        Some(_) => String::new(),
+        None => ag_core::user_settings::UserSettings::load()?
+            .owner()
+            .to_string(),
+    };
     let pages_host = pages_host
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty());
@@ -54,7 +67,9 @@ pub(crate) fn serve(
             )));
         }
         println!("listening on {local}");
-        if access.is_some() {
+        if server.is_some() {
+            eprintln!("ag: every request needs a person's or an agent session's token");
+        } else if access.is_some() {
             eprintln!("a3t: every request needs the access token");
         }
         let hosts = Arc::new(hosts);
@@ -64,11 +79,15 @@ pub(crate) fn serve(
             listen: local.to_string(),
             pages_host,
             owner,
+            server: server.clone(),
             sync: sync::SyncWorker::new(),
             times_cache: Mutex::new(None),
             link_cache: Mutex::default(),
         });
-        tokio::spawn(app.sync.clone().run());
+        // The server is the source of truth: nothing to sync with.
+        if server.is_none() {
+            tokio::spawn(app.sync.clone().run());
+        }
         let routes = Router::new()
             .route("/", get(docs::index))
             .route("/ui-feedback", get(feedback::index).post(feedback::save))
@@ -90,6 +109,7 @@ pub(crate) fn serve(
             .route("/p/{project}/pages/{page}", get(pages::page_slash))
             .route("/p/{project}/pages/{page}/", get(pages::page_index))
             .route("/p/{project}/pages/{page}/{*asset}", get(pages::page_asset));
+        let routes = if server.is_some() { api::mount(routes) } else { routes };
         let mut routes = docs::mount(routes, "/p/{project}/docs/{doc}");
         routes = docs::mount(routes, "/u/docs/{doc}");
         for asset in crate::assets::all() {
@@ -99,16 +119,25 @@ pub(crate) fn serve(
             );
         }
         let routes = routes.with_state(app.clone());
-        let retry = routes.clone();
+        let routes = match server {
+            Some(mode) => routes.layer(axum::middleware::from_fn(move |req, next| {
+                let mode = mode.clone();
+                async move { identity::require(mode, req, next).await }
+            })),
+            None => {
+                let retry = routes.clone();
+                routes
+                    .layer(axum::middleware::from_fn(move |req, next| {
+                        let (app, retry) = (app.clone(), retry.clone());
+                        async move { sync::again_after_a_miss(app, retry, req, next).await }
+                    }))
+                    .layer(axum::middleware::from_fn(move |req, next| {
+                        let access = access.clone();
+                        async move { access::require(access, req, next).await }
+                    }))
+            }
+        };
         let app = routes
-            .layer(axum::middleware::from_fn(move |req, next| {
-                let (app, retry) = (app.clone(), retry.clone());
-                async move { sync::again_after_a_miss(app, retry, req, next).await }
-            }))
-            .layer(axum::middleware::from_fn(move |req, next| {
-                let access = access.clone();
-                async move { access::require(access, req, next).await }
-            }))
             .layer(axum::middleware::from_fn(move |req, next| {
                 let hosts = hosts.clone();
                 let pages_host = pages_host_mw.clone();
@@ -127,12 +156,38 @@ struct App {
     listen: String,
     pages_host: Option<String>,
     owner: String,
+    server: Option<Arc<identity::ServerMode>>,
     sync: Arc<sync::SyncWorker>,
     times_cache: Mutex<TimesCache>,
     link_cache: Mutex<ag_core::docs::MarkdownLinkCache>,
 }
 
 impl App {
+    // The author that a comment, reply or round from this request records.
+    fn author(&self, viewer: &Viewer) -> String {
+        match &viewer.0 {
+            Some(actor) => actor.comment_author(),
+            None => self.owner.clone(),
+        }
+    }
+
+    // After a write: an ag server records it in its history and log, and a
+    // store's web view syncs it to the other machines.
+    fn wrote(&self, viewer: &Viewer, action: &str, path: &std::path::Path) {
+        match (&self.server, &viewer.0) {
+            (Some(mode), Some(actor)) => {
+                let target = path
+                    .strip_prefix(&self.home.root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string();
+                mode.wrote(actor, action, &target);
+            }
+            (Some(_), None) => eprintln!("ag: a write without a viewer was not recorded"),
+            (None, _) => self.sync.trigger(),
+        }
+    }
+
     fn fail(&self, status: StatusCode, message: &str) -> Response {
         fail(status, &shown(&self.home, message))
     }

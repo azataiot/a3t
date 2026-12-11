@@ -15,6 +15,8 @@ const VERSION: i64 = 1;
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
 pub const DEFAULT_AGENT_TTL: i64 = 24 * 60 * 60;
+// How long a browser stays signed in.
+pub const WEB_TTL: i64 = 30 * 24 * 60 * 60;
 
 const SCHEMA: &str = "
 CREATE TABLE people (
@@ -277,6 +279,31 @@ impl Db {
         Ok(secret)
     }
 
+    // A browser's sign-in, made from a person's token. It is a token of its
+    // own, so a leaked cookie is not the person's token and ends by itself.
+    pub fn add_web_token(&self, by: &Actor) -> Result<String> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "an agent session cannot sign a browser in: use a person's token",
+            ));
+        }
+        let secret = token::generate(Kind::Web)?;
+        let at = now();
+        self.conn
+            .execute(
+                "INSERT INTO tokens (hash, person_id, label, created_at, expires_at)
+                 VALUES (?1, ?2, 'web sign-in', ?3, ?4)",
+                params![
+                    token::digest(&secret).as_slice(),
+                    by.person_id,
+                    at,
+                    at + WEB_TTL
+                ],
+            )
+            .map_err(sql)?;
+        Ok(secret)
+    }
+
     pub fn tokens(&self) -> Result<Vec<TokenInfo>> {
         let mut stmt = self
             .conn
@@ -337,7 +364,7 @@ impl Db {
             return Ok(None);
         };
         match (kind, session) {
-            (Kind::Person, None) => Ok(Some(Actor::person(person_id, &person))),
+            (Kind::Person | Kind::Web, None) => Ok(Some(Actor::person(person_id, &person))),
             (Kind::Agent, Some(session)) => {
                 let seat = self.live_seat(&session, at)?;
                 Ok(seat.map(|seat| Actor {
@@ -654,6 +681,22 @@ mod tests {
             db.authenticate(&mine).unwrap().is_none(),
             "coming back does not bring old tokens back"
         );
+    }
+
+    #[test]
+    fn a_web_sign_in_is_its_own_token() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        let person = db
+            .authenticate(&db.add_person_token("Ana", "").unwrap())
+            .unwrap()
+            .unwrap();
+        let cookie = db.add_web_token(&person).unwrap();
+        assert!(cookie.starts_with(token::WEB_PREFIX));
+        assert_eq!(db.authenticate(&cookie).unwrap().unwrap().person, "Ana");
+        let (_, agent) = session_for(&db, &person);
+        let agent = db.authenticate(&agent).unwrap().unwrap();
+        assert!(db.add_web_token(&agent).is_err());
     }
 
     #[test]

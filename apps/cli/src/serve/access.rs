@@ -86,7 +86,7 @@ fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-fn bearer_token(value: &str) -> Option<&str> {
+pub(super) fn bearer_token(value: &str) -> Option<&str> {
     let (scheme, rest) = value.trim().split_once(' ')?;
     scheme
         .eq_ignore_ascii_case("bearer")
@@ -95,32 +95,45 @@ fn bearer_token(value: &str) -> Option<&str> {
 }
 
 fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    cookies_named(headers, COOKIE)
+}
+
+pub(super) fn cookies_named<'a>(
+    headers: &'a HeaderMap,
+    cookie: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .filter_map(|pair| {
+        .filter_map(move |pair| {
             let (name, value) = pair.trim().split_once('=')?;
-            (name == COOKIE).then_some(value)
+            (name == cookie).then_some(value)
         })
 }
 
 // The query value of the login link, and the address without it.
 fn login_link(uri: &Uri) -> Option<(String, String)> {
+    login_link_named(uri, &[QUERY])
+}
+
+// The same, for any of the query names given: the ag server takes `ag_token`
+// and the former `az_token`.
+pub(super) fn login_link_named(uri: &Uri, names: &[&str]) -> Option<(String, String)> {
     let query = uri.query()?;
     let mut token = None;
     let mut kept = Vec::new();
     for pair in query.split('&') {
         match pair.split_once('=') {
-            Some((QUERY, value)) => {
+            Some((name, value)) if names.contains(&name) => {
                 token = Some(
                     percent_encoding::percent_decode_str(value)
                         .decode_utf8_lossy()
                         .into_owned(),
                 );
             }
-            _ if pair == QUERY => token = Some(String::new()),
+            _ if names.contains(&pair) => token = Some(String::new()),
             _ => kept.push(pair),
         }
     }
@@ -150,7 +163,7 @@ fn refused() -> Response {
 // SameSite=None, which sandboxed pages also send, only when the TLS proxy
 // says that the request came over https. Any other request gets a plain
 // cookie and leaves SameSite to the browser.
-fn secure_request(headers: &HeaderMap) -> bool {
+pub(super) fn secure_request(headers: &HeaderMap) -> bool {
     let x_forwarded = headers
         .get_all("x-forwarded-proto")
         .iter()
@@ -188,7 +201,7 @@ fn logged_in(access: &Access, target: &str, secure: bool) -> Response {
     see_other(target, Some(&cookie))
 }
 
-fn see_other(target: &str, cookie: Option<&str>) -> Response {
+pub(super) fn see_other(target: &str, cookie: Option<&str>) -> Response {
     let Ok(location) = HeaderValue::from_str(target) else {
         return refused();
     };

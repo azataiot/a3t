@@ -7,12 +7,15 @@ use sha2::{Digest, Sha256};
 // A person's token, and the short-lived token of one agent session.
 pub const PERSON_PREFIX: &str = "agp_";
 pub const AGENT_PREFIX: &str = "aga_";
+// The cookie of a browser that signed in with a person's token.
+pub const WEB_PREFIX: &str = "agw_";
 const SECRET_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Person,
     Agent,
+    Web,
 }
 
 impl Kind {
@@ -20,6 +23,7 @@ impl Kind {
         match self {
             Kind::Person => PERSON_PREFIX,
             Kind::Agent => AGENT_PREFIX,
+            Kind::Web => WEB_PREFIX,
         }
     }
 }
@@ -46,6 +50,8 @@ pub fn digest(token: &str) -> [u8; 32] {
 pub fn kind_of(token: &str) -> Option<Kind> {
     let (kind, rest) = if let Some(rest) = token.strip_prefix(PERSON_PREFIX) {
         (Kind::Person, rest)
+    } else if let Some(rest) = token.strip_prefix(WEB_PREFIX) {
+        (Kind::Web, rest)
     } else {
         (Kind::Agent, token.strip_prefix(AGENT_PREFIX)?)
     };

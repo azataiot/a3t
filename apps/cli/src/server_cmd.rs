@@ -11,6 +11,18 @@ use std::path::PathBuf;
 pub enum ServerAction {
     /// Make the server's data folder: store folders, database and history
     Init,
+    /// Serve the data folder: the web view and the API, for people and agents
+    Start {
+        /// Address to listen on
+        #[arg(long, default_value = "127.0.0.1:3420")]
+        listen: String,
+        /// A host name the server answers, such as ag.example. Repeat for more
+        #[arg(long = "allow-host")]
+        allow_hosts: Vec<String>,
+        /// Optional separate host name for /pages/, so pages run on their own origin
+        #[arg(long = "pages-host")]
+        pages_host: Option<String>,
+    },
     /// People who use this server, each with their own tokens
     Person {
         #[command(subcommand)]
@@ -69,6 +81,22 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 format!("{}: {state}", server.root().display()),
                 "add a person with `ag server person add <name>`".to_string(),
             ]
+        }
+        ServerAction::Start {
+            listen,
+            allow_hosts,
+            pages_host,
+        } => {
+            let home = server.home.clone();
+            crate::serve::serve(
+                home,
+                &listen,
+                &allow_hosts,
+                pages_host.as_deref(),
+                None,
+                Some(server),
+            )?;
+            vec![]
         }
         ServerAction::Person { action } => {
             let db = server.open()?;

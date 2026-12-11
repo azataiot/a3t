@@ -572,6 +572,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
                 &allow_hosts,
                 pages_host.as_deref(),
                 token.as_deref(),
+                None,
             )?;
             vec![]
         }

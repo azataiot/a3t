@@ -1,7 +1,7 @@
 use super::{DocAssetPath, DocPath, href_path, in_store, loaded_of};
 use crate::serve::inspector::FilePreview;
 use crate::serve::pages::{MERMAID, PIERRE, content_type};
-use crate::serve::{App, Shared, blocking, home_crumb, project_crumb, render};
+use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render};
 use crate::view::{self, Ago, Crumb, Layout, MetaField, RoundView, ThreadView};
 use ag_core::docs::Scope;
 use ag_core::{comments, diff, docs, provenance};
@@ -10,8 +10,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-pub(super) async fn doc(State(app): Shared, Path(path): Path<DocPath>) -> Response {
-    blocking(move || doc_page(&app, path.scope(), &path.doc, None)).await
+pub(super) async fn doc(State(app): Shared, viewer: Viewer, Path(path): Path<DocPath>) -> Response {
+    blocking(move || doc_page(&app, &viewer, path.scope(), &path.doc, None)).await
 }
 
 pub(super) async fn doc_asset(State(app): Shared, Path(path): Path<DocAssetPath>) -> Response {
@@ -127,10 +127,12 @@ struct DocPage {
 
 pub(in crate::serve) fn doc_page(
     app: &App,
+    viewer: &Viewer,
     scope: Scope,
     name: &str,
     asset: Option<&str>,
 ) -> Response {
+    let author = app.author(viewer);
     let found = match docs::find(&app.home, scope, name) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
@@ -350,7 +352,7 @@ pub(in crate::serve) fn doc_page(
         html,
         threads: threads
             .iter()
-            .map(|t| view::thread_view(now, &app.owner, t))
+            .map(|t| view::thread_view(now, &author, t))
             .collect(),
         files,
         datasets,
