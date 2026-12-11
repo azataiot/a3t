@@ -12,7 +12,7 @@ updates:
       interval: weekly
       day: monday
       time: "06:00"
-      timezone: Europe/Istanbul
+      timezone: Etc/UTC
     cooldown:
       default-days: 3
     commit-message:
@@ -29,7 +29,7 @@ updates:
       interval: weekly
       day: monday
       time: "06:00"
-      timezone: Europe/Istanbul
+      timezone: Etc/UTC
     commit-message:
       prefix: chore
       include: scope
@@ -41,7 +41,7 @@ updates:
       interval: weekly
       day: monday
       time: "06:00"
-      timezone: Europe/Istanbul
+      timezone: Etc/UTC
     cooldown:
       default-days: 3
     commit-message:
@@ -58,7 +58,7 @@ updates:
       interval: weekly
       day: monday
       time: "06:00"
-      timezone: Europe/Istanbul
+      timezone: Etc/UTC
     cooldown:
       default-days: 3
     commit-message:
