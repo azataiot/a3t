@@ -26,7 +26,7 @@ Any other request gets status 401. A link with an old token still shows the page
 
 The cookie is `Secure` only when the TLS proxy marks the request with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`), so let the proxy set that header. Caddy does by default; nginx needs `proxy_set_header X-Forwarded-Proto $scheme;`. Without the mark the cookie is not `Secure` and has no `SameSite` value. A browser that treats that as `Lax`, such as Chrome, may then not send it for the files that a sandboxed page or doc file loads.
 
-`az sync` tells the host with the same token when its machine has `A3T_SERVE_TOKEN` set, the host's own machine too. `serve --token` alone does not give the token to `az sync`, so set the variable instead. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
+`az sync` tells the host with the same token when its machine has `A3T_SERVE_TOKEN` set, the host's own machine too. `serve --token` alone does not give the token to `az sync`, so set the variable instead. One machine sends one token: a machine that runs its own `serve` with one token cannot tell another host that uses a different one. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
 
 Name the address of the web view one time, on any machine. It goes to the store, so every machine has it after a sync:
 

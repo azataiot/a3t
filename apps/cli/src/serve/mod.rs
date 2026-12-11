@@ -57,7 +57,6 @@ pub(crate) fn serve(
         if access.is_some() {
             eprintln!("a3t: every request needs the access token");
         }
-        let listen_mw = Arc::new(local.to_string());
         let hosts = Arc::new(hosts);
         let pages_host_mw = Arc::new(pages_host.clone());
         let app = Arc::new(App {
@@ -107,8 +106,8 @@ pub(crate) fn serve(
                 async move { sync::again_after_a_miss(app, retry, req, next).await }
             }))
             .layer(axum::middleware::from_fn(move |req, next| {
-                let (access, listen) = (access.clone(), listen_mw.clone());
-                async move { access::require(access, listen, req, next).await }
+                let access = access.clone();
+                async move { access::require(access, req, next).await }
             }))
             .layer(axum::middleware::from_fn(move |req, next| {
                 let hosts = hosts.clone();

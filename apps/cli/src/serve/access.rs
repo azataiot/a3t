@@ -150,10 +150,7 @@ fn refused() -> Response {
 // SameSite=None, which sandboxed pages also send, only when the TLS proxy
 // says that the request came over https. Any other request gets a plain
 // cookie and leaves SameSite to the browser.
-fn secure_host(host: &str, listen: &str, headers: &HeaderMap) -> bool {
-    if host.eq_ignore_ascii_case(listen) {
-        return false;
-    }
+fn secure_request(headers: &HeaderMap) -> bool {
     let x_forwarded = headers
         .get_all("x-forwarded-proto")
         .iter()
@@ -210,7 +207,6 @@ fn see_other(target: &str, cookie: Option<&str>) -> Response {
 
 pub(super) async fn require(
     access: Arc<Option<Access>>,
-    listen: Arc<String>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -221,13 +217,8 @@ pub(super) async fn require(
         .then(|| login_link(req.uri()))
         .flatten();
     if let Some((token, target)) = login {
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
         if access.token_matches(&token) {
-            let secure = secure_host(host, &listen, req.headers());
+            let secure = secure_request(req.headers());
             return logged_in(access, &target, secure);
         }
         // A stale link, such as an old bookmark after the token changed,
@@ -287,24 +278,20 @@ mod tests {
 
     #[test]
     fn only_a_request_the_proxy_marks_https_gets_a_secure_cookie() {
-        let listen = "0.0.0.0:3410";
         let plain = HeaderMap::new();
-        assert!(!secure_host("a3t.example", listen, &plain));
-        assert!(!secure_host("192.168.1.20:3410", listen, &plain));
+        assert!(!secure_request(&plain));
         let mut https = HeaderMap::new();
         https.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-        assert!(secure_host("a3t.example", listen, &https));
-        assert!(secure_host("a3t.example:8443", listen, &https));
-        assert!(!secure_host("0.0.0.0:3410", listen, &https));
+        assert!(secure_request(&https));
         let mut http = HeaderMap::new();
         http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
-        assert!(!secure_host("a3t.example", listen, &http));
+        assert!(!secure_request(&http));
         let mut forwarded = HeaderMap::new();
         forwarded.insert(
             header::FORWARDED,
             HeaderValue::from_static("for=10.0.0.1;Proto=\"https\";host=a3t.example"),
         );
-        assert!(secure_host("a3t.example", listen, &forwarded));
+        assert!(secure_request(&forwarded));
     }
 
     #[test]
