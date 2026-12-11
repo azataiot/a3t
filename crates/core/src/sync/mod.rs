@@ -57,6 +57,18 @@ pub const MERGE_ATTRIBUTES: [&str; 3] = [
 ];
 
 pub fn sync(home: &Home) -> Result<Vec<String>> {
+    sync_scoped(home, None)
+}
+
+// A session hook syncs for the project that the session works in. The edits
+// of other projects stay on this machine for their own sessions or a plain
+// `az sync`, so the half-written files of one project never leave with the
+// work of another, and they never meet a conflict in its sync.
+pub fn sync_project(home: &Home, project: &str) -> Result<Vec<String>> {
+    sync_scoped(home, Some(project))
+}
+
+fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     let settings = home.settings()?;
     let _turn = take_turn(&home.root)?;
     crate::screen::refuse_old_aside(&home.root)?;
@@ -77,8 +89,20 @@ pub fn sync(home: &Home) -> Result<Vec<String>> {
         )?;
     }
     let held = crate::screen::held_back(home)?;
-    let held_paths: Vec<String> = held.iter().map(|h| h.path.clone()).collect();
+    let mut held_paths: Vec<String> = held.iter().map(|h| h.path.clone()).collect();
     report.extend(held.iter().filter_map(crate::screen::Held::line));
+    if let Some(project) = scope {
+        let deferred = other_projects_changes(&home.root, project)?;
+        if !deferred.is_empty() {
+            report.push(format!(
+                "store: left {} file(s) of other projects for their own sync",
+                deferred.len()
+            ));
+            held_paths.extend(deferred);
+            held_paths.sort();
+            held_paths.dedup();
+        }
+    }
     let store = || {
         sync_repo(Pass {
             repo: &home.root,
@@ -169,6 +193,39 @@ pub fn sync(home: &Home) -> Result<Vec<String>> {
     }
     report.extend(not_told);
     Ok(report)
+}
+
+// The changed, new and deleted files of every project but `project`, as
+// paths in the store. Sync holds them back like a screened file: it neither
+// stages them nor touches the working files. The key lists are left out,
+// because sync writes them itself from the vault.
+fn other_projects_changes(root: &Path, project: &str) -> Result<Vec<String>> {
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let status = git::run_raw(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+            "projects",
+        ],
+    )?;
+    let own = format!("projects/{project}/");
+    Ok(status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| {
+            path.starts_with("projects/")
+                && !path.starts_with(&own)
+                && !crate::secrets::key_list::is_list_path(path)
+        })
+        .map(String::from)
+        .collect())
 }
 
 // Files that sync writes itself from another source. The commits about to

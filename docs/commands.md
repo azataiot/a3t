@@ -44,6 +44,8 @@ The installer writes up to three hooks:
 
 - **Session start**: links the project, syncs, then links the rules, the worktree include file, the project skills and the hub skills.
 - **Stop**: syncs, at most one time in five minutes.
+
+The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `az sync` takes every project.
 - **Guard**: refuses a tool call that names a key or a decrypted secret.
 
 Session start and stop do nothing in a repo whose `az.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. A hook never fails a session: each problem becomes one line for the agent.

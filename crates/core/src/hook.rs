@@ -23,7 +23,7 @@ pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<Strin
     let mut held = Vec::new();
     step(
         "sync",
-        sync::sync(home).map(|report| held = held_lines(report)),
+        sync::sync_project(home, &project.name).map(|report| held = held_lines(report)),
     );
     // The links go through ./a3t, and come after the sync so that rules and
     // skills another machine just pushed are linked in this session.
@@ -54,10 +54,13 @@ pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<Strin
 
 pub fn stop(home: &Home, cwd: &Path) -> Vec<String> {
     let (project, mut lines) = owned(cwd);
-    if project.is_none() || !due(home) {
+    let Some(project) = project else {
+        return lines;
+    };
+    if !due(home) {
         return lines;
     }
-    match sync::sync(home) {
+    match sync::sync_project(home, &project.name) {
         Ok(report) => lines.extend(held_lines(report)),
         Err(e) => lines.push(format!("a3t: sync failed: {e}")),
     }
