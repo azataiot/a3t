@@ -70,6 +70,13 @@ impl Sandbox {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env(
+                "AG_CLIENT_HOME",
+                self.root.join("home").join(format!("ag-{machine}")),
+            )
+            .env_remove("AG_SERVER_URL")
+            .env_remove("AG_TOKEN")
+            .env_remove("AG_SERVER_HOME")
             .env_remove("A3T_SERVE_TOKEN");
         for var in REPO_VARS.iter().chain(&AGENT_VARS) {
             cmd.env_remove(var);

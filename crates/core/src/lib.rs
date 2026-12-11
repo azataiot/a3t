@@ -21,6 +21,7 @@ pub mod pages;
 pub mod permissions_install;
 pub mod project;
 pub mod provenance;
+pub mod remote;
 pub mod review;
 pub mod rules;
 pub mod screen;

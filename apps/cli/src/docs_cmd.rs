@@ -5,6 +5,13 @@ use std::path::Path;
 
 #[derive(Subcommand)]
 pub enum CommentAction {
+    /// Add a comment, on the words it quotes (with an ag server)
+    Add {
+        text: String,
+        /// The words of the doc that the comment is about
+        #[arg(long, default_value = "")]
+        quote: String,
+    },
     /// Answer a comment and set its status
     Reply {
         id: String,
@@ -26,6 +33,26 @@ pub enum DocsAction {
     },
     /// Make each flat doc `<name>.md` a folder `<name>/index.md`, with its comments and records
     Fold,
+    /// Print a doc's text, and its revision on stderr for `ag docs put --base`
+    Get {
+        doc: String,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Write a doc's whole text from a file, or from stdin with `-`
+    Put {
+        doc: String,
+        file: std::path::PathBuf,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+        /// The revision you read, or `new` for a doc that must not exist yet
+        #[arg(long)]
+        base: Option<String>,
+    },
 }
 
 pub struct ReviewRequest {
@@ -48,11 +75,7 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
     } = req;
     let project = doc_project(cwd, user, named.as_deref())?;
     let scope = project.as_deref().map_or(Scope::User, Scope::Project);
-    let flag = match &named {
-        _ if user => " --user".to_string(),
-        Some(p) => format!(" --project {p}"),
-        None => String::new(),
-    };
+    let flag = flag(user, named.as_deref());
     if done {
         let author = format!("agent@{}", home.settings()?.machine);
         let by = detected_agent();
@@ -81,40 +104,81 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
             for warning in &warnings {
                 eprintln!("a3t: cannot read {warning}");
             }
-            let mut lines = vec![
-                format!("round {}", round.id),
-                format!("verdict: {}", round.verdict),
-            ];
-            if !round.note.is_empty() {
-                lines.push(format!("note: {}", round.note));
-            }
-            if round.verdict == "approve" {
-                lines.push(format!(
-                    "next: approved. Run `ag review{flag} {doc} --done` and proceed."
-                ));
-            } else {
-                lines.push(format!(
-                    "next: answer each comment with `ag comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review{flag} {doc} --done` and `ag review{flag} {doc}` again."
-                ));
-            }
-            if !questions.is_empty() {
-                lines.push(String::new());
-                lines.extend(questions.iter().map(question_text));
-            }
-            if !threads.is_empty() {
-                lines.push(String::new());
-                lines.extend(threads.iter().map(thread_text));
-            }
-            lines
+            round_lines(&flag, &doc, &round, &threads, &questions)
         }
-        Outcome::Ended(status) => {
-            vec![format!("ended: status {status}. Stop waiting on {doc}.")]
-        }
-        Outcome::TimedOut => {
-            vec![format!("timed out: no Send on {doc}. Stop waiting on it.")]
-        }
+        Outcome::Ended(status) => ended_lines(&doc, &status),
+        Outcome::TimedOut => timed_out_lines(&doc),
     };
     Ok(lines)
+}
+
+// How a doc command names the doc's scope again, for the next command.
+pub(crate) fn action_name(action: &DocsAction) -> &'static str {
+    match action {
+        DocsAction::Check { .. } => "check",
+        DocsAction::Fold => "fold",
+        DocsAction::Get { .. } => "get",
+        DocsAction::Put { .. } => "put",
+    }
+}
+
+pub(crate) fn flag(user: bool, named: Option<&str>) -> String {
+    match named {
+        _ if user => " --user".to_string(),
+        Some(p) => format!(" --project {p}"),
+        None => String::new(),
+    }
+}
+
+pub(crate) fn round_lines(
+    flag: &str,
+    doc: &str,
+    round: &ag_core::comments::Round,
+    threads: &[ag_core::comments::Thread],
+    questions: &[ag_core::comments::QuestionAnswer],
+) -> Vec<String> {
+    let mut lines = vec![
+        format!("round {}", round.id),
+        format!("verdict: {}", round.verdict),
+    ];
+    if !round.note.is_empty() {
+        lines.push(format!("note: {}", round.note));
+    }
+    if round.verdict == "approve" {
+        lines.push(format!(
+            "next: approved. Run `ag review{flag} {doc} --done` and proceed."
+        ));
+    } else {
+        lines.push(format!(
+            "next: answer each comment with `ag comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review{flag} {doc} --done` and `ag review{flag} {doc}` again."
+        ));
+    }
+    if !questions.is_empty() {
+        lines.push(String::new());
+        lines.extend(questions.iter().map(question_text));
+    }
+    if !threads.is_empty() {
+        lines.push(String::new());
+        lines.extend(threads.iter().map(thread_text));
+    }
+    lines
+}
+
+pub(crate) fn ended_lines(doc: &str, status: &str) -> Vec<String> {
+    vec![format!("ended: status {status}. Stop waiting on {doc}.")]
+}
+
+pub(crate) fn timed_out_lines(doc: &str) -> Vec<String> {
+    vec![format!("timed out: no Send on {doc}. Stop waiting on it.")]
+}
+
+pub(crate) fn comment_lines(
+    questions: &[ag_core::comments::QuestionAnswer],
+    threads: &[ag_core::comments::Thread],
+) -> Vec<String> {
+    let mut out: Vec<String> = questions.iter().map(question_text).collect();
+    out.extend(threads.iter().map(thread_text));
+    out
 }
 
 pub fn brief(home: &Home, address: &str) -> Result<Vec<String>> {
@@ -142,6 +206,38 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             )])
         }
         DocsAction::Fold => ag_core::docs::fold(home),
+        DocsAction::Get { doc, user, project } => {
+            use ag_core::docs;
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let scope = project.as_deref().map_or(Scope::User, Scope::Project);
+            let text = docs::read(&docs::find(home, scope, &doc)?)?;
+            eprintln!("revision: {}", docs::revision(&text));
+            print!("{text}");
+            Ok(Vec::new())
+        }
+        DocsAction::Put {
+            doc,
+            file,
+            user,
+            project,
+            base,
+        } => {
+            use ag_core::docs;
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let scope = project.as_deref().map_or(Scope::User, Scope::Project);
+            let text = read_input(&file)?;
+            let base = match base.as_deref() {
+                None => docs::Base::Any,
+                Some("new") => docs::Base::New,
+                Some(revision) => docs::Base::Revision(revision),
+            };
+            let put = docs::put(home, scope, &doc, &text, base)?;
+            let mut lines = vec![written_line(&doc, put.created, put.changed, &put.revision)];
+            if put.changed {
+                lines.extend(sync::sync(home)?);
+            }
+            Ok(lines)
+        }
     }
 }
 
@@ -209,10 +305,11 @@ pub fn comments(
             for bad in &loaded.unreadable {
                 eprintln!("a3t: cannot read {bad}");
             }
-            let mut out: Vec<String> = loaded.questions.iter().map(question_text).collect();
-            out.extend(loaded.threads.iter().map(thread_text));
-            Ok(out)
+            Ok(comment_lines(&loaded.questions, &loaded.threads))
         }
+        Some(CommentAction::Add { .. }) => Err(ag_core::Error::invalid(
+            "`ag comments add` needs an ag server: comment on the doc's page instead",
+        )),
         Some(CommentAction::Reply { id, status, text }) => {
             let author = format!("agent@{}", home.settings()?.machine);
             let by = detected_agent();
@@ -281,9 +378,28 @@ fn detected_agent() -> Option<ag_core::agent::Detected> {
     found.agent
 }
 
+// A file's text, or stdin's with `-`.
+pub(crate) fn read_input(file: &Path) -> Result<String> {
+    if file == Path::new("-") {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(file).map_err(|e| ag_core::Error::io(file, e))
+}
+
+pub(crate) fn written_line(doc: &str, created: bool, changed: bool, revision: &str) -> String {
+    let what = match (created, changed) {
+        (true, _) => "created",
+        (false, true) => "wrote",
+        (false, false) => "no change to",
+    };
+    format!("{what} {doc} (revision {revision})")
+}
+
 // The project of a doc command: none with --user, the named one with
 // --project, else the one of the current folder.
-fn doc_project(cwd: &Path, user: bool, named: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn doc_project(cwd: &Path, user: bool, named: Option<&str>) -> Result<Option<String>> {
     match (user, named) {
         (true, _) => Ok(None),
         (false, Some(name)) => {

@@ -521,3 +521,215 @@ fn an_agent_waits_for_a_round_and_answers_it_through_the_api() {
         assert!(log.contains(line), "{line} not in {log}");
     }
 }
+
+#[test]
+fn two_machines_and_two_agents_share_a_doc_through_ag_remote() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // One machine runs Codex, the other Claude Code: each shell says which.
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let (var, id) = match machine {
+            "mac" => ("CODEX_THREAD_ID", "t-1"),
+            _ => ("CLAUDE_CODE_SESSION_ID", "c-1"),
+        };
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args)
+            .env(var, id)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+
+    assert!(failed(run("mac", &["remote", "set", "http://example.com"], "")).contains("https"));
+    for machine in ["mac", "dev"] {
+        let set = text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        assert!(set.contains("ag remote login"), "{set}");
+        assert!(
+            failed(run(
+                machine,
+                &["remote", "login"],
+                &format!("agp_{}\n", "0".repeat(64))
+            ))
+            .contains("not saved")
+        );
+        let login = text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+        assert!(login.contains("as Ana"), "{login}");
+    }
+    let saved = sb.root.join("home/ag-mac/token");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap().trim(), token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let status = text(&run("dev", &["remote", "status"], ""));
+    assert!(
+        status.contains("this shell writes as: claude, started by Ana, on dev"),
+        "{status}"
+    );
+
+    // Codex on the mac writes the doc; Claude Code on dev reads it.
+    let put = |machine: &str, body: &str, base: Option<&str>| {
+        let mut args = vec!["docs", "put", "plan", "-", "--project", "demo"];
+        if let Some(base) = base {
+            args.extend(["--base", base]);
+        }
+        run(machine, &args, body)
+    };
+    let created = text(&put("mac", "# Plan\n\nShip it.\n", None));
+    assert!(created.starts_with("created plan (revision "), "{created}");
+    let read = run("dev", &["docs", "get", "plan", "--project", "demo"], "");
+    assert_eq!(text(&read), "# Plan\n\nShip it.\n");
+    let stderr = String::from_utf8_lossy(&read.stderr).to_string();
+    let revision = stderr
+        .trim()
+        .strip_prefix("revision: ")
+        .unwrap()
+        .to_string();
+    assert!(
+        text(&put("dev", "# Plan\n\nShip it Friday.\n", Some(&revision))).starts_with("wrote plan")
+    );
+    assert!(failed(put("mac", "# Plan\n\nShip it now.\n", Some(&revision))).contains("changed"));
+    let hits = text(&run("mac", &["search", "Friday"], ""));
+    assert!(hits.contains("demo/plan"), "{hits}");
+
+    // A comment from the mac, a round from the browser, an answer from dev.
+    let added = text(&run(
+        "mac",
+        &[
+            "comments",
+            "plan",
+            "--project",
+            "demo",
+            "add",
+            "Which Friday?",
+            "--quote",
+            "Friday",
+        ],
+        "",
+    ));
+    let id = added
+        .trim()
+        .strip_prefix("added comment ")
+        .unwrap()
+        .to_string();
+    let waited = text(&run(
+        "dev",
+        &["review", "plan", "--project", "demo", "--timeout", "1"],
+        "",
+    ));
+    assert!(waited.starts_with("timed out"), "{waited}");
+
+    let http = client();
+    let login = http
+        .get(&format!(
+            "{}/p/demo/docs/plan?ag_token={token}",
+            server.base
+        ))
+        .call()
+        .unwrap();
+    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let sent = http
+        .post(&format!("{}/p/demo/docs/plan/send", server.base))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("verdict", "request_changes")])
+        .unwrap();
+    assert_eq!(sent.status().as_u16(), 303);
+
+    let round = text(&run(
+        "dev",
+        &["review", "plan", "--project", "demo", "--timeout", "10"],
+        "",
+    ));
+    assert!(round.contains("verdict: request_changes"), "{round}");
+    assert!(round.contains("Which Friday?"), "{round}");
+    text(&run(
+        "dev",
+        &[
+            "comments",
+            "plan",
+            "--project",
+            "demo",
+            "reply",
+            &id,
+            "--status",
+            "addressed",
+            "The 18th.",
+        ],
+        "",
+    ));
+    assert!(
+        text(&run(
+            "dev",
+            &["review", "plan", "--project", "demo", "--done"],
+            ""
+        ))
+        .starts_with("answered round")
+    );
+    let thread = text(&run("mac", &["comments", "plan", "--project", "demo"], ""));
+    assert!(thread.contains("The 18th."), "{thread}");
+
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%an|%s"])
+        .current_dir(&data_dir)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    for line in [
+        "claude, started by Ana, on dev|review.done projects/demo/docs/plan/comments",
+        "claude, started by Ana, on dev|comment.reply projects/demo/docs/plan/comments",
+        "codex, started by Ana, on mac|comment.add projects/demo/docs/plan/comments",
+        "claude, started by Ana, on dev|doc.write projects/demo/docs/plan",
+        "codex, started by Ana, on mac|doc.create projects/demo/docs/plan",
+    ] {
+        assert!(log.contains(line), "{line} not in {log}");
+    }
+    // Each agent session started once on its machine, then reused its token.
+    let sessions = text(&ag(&["sessions"]));
+    assert_eq!(sessions.lines().count(), 2, "{sessions}");
+
+    text(&run("mac", &["remote", "logout"], ""));
+    assert!(!saved.exists());
+    assert!(
+        failed(run(
+            "mac",
+            &["docs", "get", "plan", "--project", "demo"],
+            ""
+        ))
+        .contains("ag remote login")
+    );
+    text(&run("mac", &["remote", "unset"], ""));
+}
