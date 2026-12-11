@@ -578,6 +578,64 @@ fn two_machines_edit_one_doc(s: &Sandbox, east_line: (&str, &str), west_line: (&
 }
 
 #[test]
+fn lines_added_to_another_projects_memory_on_two_machines_merge_in_place() {
+    let s = Sandbox::new();
+    s.setup("east");
+    s.setup("west");
+    let memory = "projects/two/memory/notes.md";
+    let east = s.a3t_home("east");
+    let west = s.a3t_home("west");
+    write(&east.join(memory), "# Notes\n");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    for (home, line) in [(&east, "east\n"), (&west, "west\n")] {
+        let mut text = std::fs::read_to_string(home.join(memory)).unwrap();
+        text.push_str(line);
+        std::fs::write(home.join(memory), text).unwrap();
+    }
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
+    let out = s.az("east", &repo, &["sync", "--here"]);
+    assert_ok(&out);
+    let text = std::fs::read_to_string(east.join(memory)).unwrap();
+    assert!(
+        !text.contains("<<<<<<<") && text.contains("east") && text.contains("west"),
+        "{text}\n{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn a_project_sync_leaves_an_unsent_commit_of_another_project_for_a_full_sync() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let east = s.a3t_home("east");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    write(&east.join("projects/two/docs/b/index.md"), "two\n");
+    git(&east, &["add", "-A"]);
+    git(&east, &["commit", "-q", "-m", "by hand"]);
+    let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
+    let out = s.az("east", &repo, &["sync", "--here"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("projects/two/docs/b/index.md") && stderr(&out).contains("az sync"),
+        "{}",
+        stderr(&out)
+    );
+    let remote = git(
+        &s.root.join("store.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(!remote.contains("projects/two/docs/b/index.md"), "{remote}");
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    let remote = git(
+        &s.root.join("store.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(remote.contains("projects/two/docs/b/index.md"), "{remote}");
+}
+
+#[test]
 fn a_conflict_in_another_project_lets_this_project_sync() {
     let s = Sandbox::new();
     two_machines_edit_one_doc(&s, ("b\n", "east\n"), ("b\n", "west\n"));
@@ -587,8 +645,10 @@ fn a_conflict_in_another_project_lets_this_project_sync() {
     let repo = s.repo("one", "[project]\nname = \"one\"\nstore = \"a3t\"\n");
     let out = s.az("east", &repo, &["sync", "--here"]);
     assert_ok(&out);
+    // The held form, which a session hook passes on to the agent.
     assert!(
-        stdout(&out).contains("conflict markers"),
+        stdout(&out)
+            .contains("held back projects/two/docs/b/index.md: it changed here and on the remote"),
         "{}",
         stdout(&out)
     );

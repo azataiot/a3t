@@ -120,25 +120,20 @@ pub fn merge_file(
     base: &Path,
     theirs: &Path,
     labels: [&str; 3],
+    union: bool,
 ) -> Result<(Vec<u8>, bool)> {
     let (ours, base, theirs) = (
         ours.to_string_lossy(),
         base.to_string_lossy(),
         theirs.to_string_lossy(),
     );
-    let args = [
-        "merge-file",
-        "-p",
-        "-L",
-        labels[0],
-        "-L",
-        labels[1],
-        "-L",
-        labels[2],
-        &ours,
-        &base,
-        &theirs,
-    ];
+    let mut args = vec!["merge-file", "-p"];
+    if union {
+        args.push("--union");
+    }
+    args.extend([
+        "-L", labels[0], "-L", labels[1], "-L", labels[2], &ours, &base, &theirs,
+    ]);
     let out = output(dir, &args)?;
     match out.status.code() {
         Some(0) => Ok((out.stdout, true)),

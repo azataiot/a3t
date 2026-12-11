@@ -162,7 +162,14 @@ fn pull_keeping(
     if hit.iter().all(|p| mergeable.iter().any(|m| m == p))
         && let Some(lines) = merge_kept(repo, &tip, &hit)?
     {
-        merged.extend(lines.into_iter().map(|line| format!("{label}: {line}")));
+        // A held line keeps its form, so a session hook passes it on.
+        merged.extend(lines.into_iter().map(|line| {
+            if line.starts_with(crate::screen::HELD_PREFIX) {
+                line
+            } else {
+                format!("{label}: {line}")
+            }
+        }));
         return Ok(());
     }
     Err(Error::new(format!(
@@ -171,18 +178,34 @@ fn pull_keeping(
     )))
 }
 
-// The files that a merge left with conflict markers, one path to a line,
-// in the git folder of the clone. Sync holds each one back until its
-// markers are gone, so a file with both sides in it never leaves this
-// machine.
+// The files that a merge left with conflict markers, each path ended by a
+// NUL byte as git writes them, in the git folder of the clone. Sync holds
+// each one back until its markers are gone, so a file with both sides in it
+// never leaves this machine.
 pub(super) const MERGE_LEFT: &str = "a3t-merge-left";
+
+// This machine's version of each merged file, kept until every merged file
+// is written. A failed write puts them back, and a copy that cannot be put
+// back stays here.
+const MERGE_BACKUP: &str = "a3t-merge-backup";
+
+// The files that take the union merge of MERGE_ATTRIBUTES. A merge in place
+// runs `git merge-file`, which reads no attributes, so it is told here.
+fn union_merged(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    path == ".gitignore"
+        || (path.ends_with(".md")
+            && (parts.first() == Some(&"memory")
+                || (parts.len() > 3 && parts[0] == "projects" && parts[2] == "memory")))
+}
 
 // Merges the remote's edit of each file into this machine's edit, then moves
 // the branch. Each file is read and merged before anything is written. A file
 // that is not text, that the remote removed or that is gone here gives None,
 // and the clone stays as it was. A merge with conflicts writes both sides
 // into the file with git's markers, and the file is held back until they are
-// gone. A failed move puts this machine's version of every file back.
+// gone: the hold is written before any marker is. A failed move, or a failed
+// write of a merged file, puts this machine's version back.
 fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<String>>> {
     struct Plan<'a> {
         path: &'a str,
@@ -191,7 +214,8 @@ fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<Strin
         merged: Vec<u8>,
         clean: bool,
     }
-    let scratch = git_dir(repo)?.join("a3t-merge");
+    let git_dir = git_dir(repo)?;
+    let scratch = git_dir.join("a3t-merge");
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch)?;
     let cleanup = Scratch(&scratch);
@@ -225,6 +249,7 @@ fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<Strin
             &base_f,
             &theirs_f,
             ["this machine", "last sync", "remote"],
+            union_merged(path),
         )?;
         plans.push(Plan {
             path,
@@ -235,13 +260,54 @@ fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<Strin
         });
     }
     drop(cleanup);
-    // Each file goes back to the commit's version, so `reset --keep` sees
-    // no local edit and moves the branch.
-    let put_back = |plans: &[Plan]| {
-        for plan in plans {
-            let _ = std::fs::write(repo.join(plan.path), &plan.local);
+    // Copies of this machine's versions, on disk before any file changes.
+    let backup = git_dir.join(MERGE_BACKUP);
+    let _ = std::fs::remove_dir_all(&backup);
+    std::fs::create_dir_all(&backup)?;
+    for (i, plan) in plans.iter().enumerate() {
+        std::fs::write(backup.join(i.to_string()), &plan.local)?;
+    }
+    // The holds come first: a file with markers is never on disk without one.
+    let left: Vec<&str> = plans.iter().filter(|p| !p.clean).map(|p| p.path).collect();
+    if !left.is_empty() {
+        let list = git_dir.join(MERGE_LEFT);
+        let mut all = read_merge_left(&list)?;
+        for path in left {
+            if !all.iter().any(|l| l == path) {
+                all.push(path.to_string());
+            }
+        }
+        write_merge_left(&list, &all)?;
+    }
+    // Puts this machine's version of each file back. A file that cannot be
+    // put back keeps its copy in the backup folder, which then stays.
+    let put_back = |plans: &[Plan]| -> Vec<String> {
+        let mut lost = Vec::new();
+        for (i, plan) in plans.iter().enumerate() {
+            if std::fs::write(repo.join(plan.path), &plan.local).is_err() {
+                lost.push(plan.path.to_string());
+            } else {
+                let _ = std::fs::remove_file(backup.join(i.to_string()));
+            }
+        }
+        if lost.is_empty() {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        lost
+    };
+    let backup_note = |lost: Vec<String>| {
+        if lost.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ". This machine's version of {} is in {}, one numbered file each, in the order named",
+                lost.join(", "),
+                backup.display()
+            )
         }
     };
+    // Each file goes back to the commit's version, so `reset --keep` sees
+    // no local edit and moves the branch.
     for plan in &plans {
         let file = repo.join(plan.path);
         let step = match &plan.base {
@@ -249,8 +315,8 @@ fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<Strin
             None => std::fs::remove_file(&file),
         };
         if let Err(e) = step {
-            put_back(&plans);
-            return Err(Error::io(&file, e));
+            let note = backup_note(put_back(&plans));
+            return Err(Error::io(&file, e).with_note(note));
         }
     }
     // The index still holds the stat of the edited files. A refresh lets git
@@ -258,38 +324,56 @@ fn merge_kept(repo: &Path, tip: &str, paths: &[&str]) -> Result<Option<Vec<Strin
     // still differ, which is no failure here.
     let _ = git::run(repo, &["update-index", "-q", "--refresh"]);
     if let Err(e) = git::run(repo, &["reset", "--quiet", "--keep", tip]) {
-        put_back(&plans);
-        return Err(e);
+        let note = backup_note(put_back(&plans));
+        return Err(e.with_note(note));
     }
+    for (i, plan) in plans.iter().enumerate() {
+        let file = repo.join(plan.path);
+        if let Err(e) = std::fs::write(&file, &plan.merged) {
+            // The branch has moved. The files from this one on hold the
+            // remote's version, so this machine's edits go back into them.
+            let note = backup_note(put_back(&plans[i..]));
+            return Err(Error::io(&file, e).with_note(note));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&backup);
     let mut lines = Vec::new();
-    let mut left = Vec::new();
     for plan in &plans {
-        std::fs::write(repo.join(plan.path), &plan.merged)?;
         if plan.clean {
             lines.push(format!(
                 "merged the remote's edit of {} into this machine's edit",
                 plan.path
             ));
         } else {
-            left.push(plan.path.to_string());
             lines.push(format!(
-                "{} changed here and on the remote, so it now holds both, between conflict markers. Keep the lines you want and remove the markers. Sync holds it back until then",
+                "{}{}: it changed here and on the remote, so it now holds both, between conflict markers. Keep the lines you want and remove the markers. Sync holds it back until then",
+                crate::screen::HELD_PREFIX,
                 plan.path
             ));
         }
     }
-    if !left.is_empty() {
-        let list = git_dir(repo)?.join(MERGE_LEFT);
-        let mut all = std::fs::read_to_string(&list).unwrap_or_default();
-        for path in left {
-            if !all.lines().any(|l| l == path) {
-                all.push_str(&path);
-                all.push('\n');
-            }
-        }
-        std::fs::write(&list, all)?;
-    }
     Ok(Some(lines))
+}
+
+fn read_merge_left(list: &Path) -> Result<Vec<String>> {
+    match std::fs::read_to_string(list) {
+        Ok(text) => Ok(text
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Error::io(list, e)),
+    }
+}
+
+fn write_merge_left(list: &Path, paths: &[String]) -> Result<()> {
+    let mut text = String::new();
+    for path in paths {
+        text.push_str(path);
+        text.push('\0');
+    }
+    std::fs::write(list, text).map_err(|e| Error::io(list, e))
 }
 
 struct Scratch<'a>(&'a Path);
@@ -302,28 +386,27 @@ impl Drop for Scratch<'_> {
 
 // The files of the merge-left list that still hold git's conflict markers.
 // A file whose markers are gone, or that is gone itself, leaves the list.
+// A list that cannot be read is an error: it may name a file with markers.
 pub(super) fn still_marked(repo: &Path, git_dir: &Path) -> Result<Vec<String>> {
     let list = git_dir.join(MERGE_LEFT);
-    let Ok(text) = std::fs::read_to_string(&list) else {
+    let listed = read_merge_left(&list)?;
+    if listed.is_empty() {
         return Ok(Vec::new());
-    };
-    let marked: Vec<String> = text
-        .lines()
-        .filter(|p| !p.is_empty())
+    }
+    let marked: Vec<String> = listed
+        .iter()
         .filter(|p| {
             std::fs::read_to_string(repo.join(p)).is_ok_and(|body| {
                 body.lines().any(|l| l.starts_with("<<<<<<< "))
                     && body.lines().any(|l| l.starts_with(">>>>>>> "))
             })
         })
-        .map(String::from)
+        .cloned()
         .collect();
     if marked.is_empty() {
         let _ = std::fs::remove_file(&list);
-    } else if marked.len() != text.lines().filter(|p| !p.is_empty()).count() {
-        let mut keep = marked.join("\n");
-        keep.push('\n');
-        std::fs::write(&list, keep)?;
+    } else if marked.len() != listed.len() {
+        write_merge_left(&list, &marked)?;
     }
     Ok(marked)
 }

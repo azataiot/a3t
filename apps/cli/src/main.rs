@@ -402,11 +402,13 @@ fn run(cli: Cli) -> a3t_core::Result<Outcome> {
         } => docs_cmd::search(&home, words, limit, kind, disposition, all)?,
         Command::Url { doc, user, project } => docs_cmd::url(&home, &cwd, &doc, user, project)?,
         Command::Sync { here, plan } => {
-            let current = Project::find_optional(&cwd)?.map(|p| p.name);
+            // Only these two read the folder's project: a plain sync works
+            // from any folder, also one with a broken az.toml.
+            let current = || Project::find_optional(&cwd).map(|p| p.map(|p| p.name));
             if plan {
-                sync::plan(&home, current.as_deref())?
+                sync::plan(&home, current()?.as_deref())?
             } else if here {
-                let Some(project) = current else {
+                let Some(project) = current()? else {
                     return Err(a3t_core::Error::new(format!(
                         "--here needs a folder with an az.toml, and {} has none",
                         cwd.display()

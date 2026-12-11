@@ -219,8 +219,11 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             let entries = dotenv::parse(&text)?;
             let imported = store::import(home, &layer, &entries, &machine()?, check)?;
             let mut lines = imported.lines;
-            if !check {
-                lines.extend(sync::send_secrets(home, &[layer.dir(home)]));
+            // Only the secrets that this import wrote go out now.
+            if !imported.changed.is_empty() {
+                let dir = layer.dir(home);
+                let paths: Vec<_> = imported.changed.iter().map(|n| dir.join(n)).collect();
+                lines.extend(sync::send_secrets(home, &paths));
             }
             Outcome {
                 lines,

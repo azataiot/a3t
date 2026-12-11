@@ -119,8 +119,13 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
             ));
         }
     }
+    // A merge in this run can leave a file with markers, so each pass reads
+    // the list of such files again.
     let store_pass = |deferred: &[String]| {
         let mut held = held_paths.clone();
+        if let Some(store_git) = &store_git {
+            held.extend(rebase::still_marked(&home.root, store_git)?);
+        }
         held.extend(deferred.iter().cloned());
         held.sort();
         held.dedup();
@@ -143,6 +148,9 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
     // holds, and syncs again with the files of those projects held back,
     // so their pull merges the two edits in place.
     let store = || -> Result<Synced> {
+        if let Some(project) = scope {
+            refuse_unsent_of_other_projects(&home.root, project)?;
+        }
         let first = store_pass(&deferred);
         let Err(e) = first else { return first };
         if scope.is_some() {
@@ -296,16 +304,27 @@ fn try_send_secrets(home: &Home, paths: &[PathBuf]) -> Result<Vec<String>> {
         "--",
     ];
     args.extend(VAULT_PATHS);
+    let in_sent = |path: &str| {
+        sent.iter()
+            .any(|s| path == s.as_str() || path.starts_with(&format!("{s}/")))
+    };
+    // A commit that an earlier sync could not push goes with any push, so a
+    // send with one that holds other secrets waits for a full sync.
+    let unsent: Vec<String> = unsent_paths(&vault)?
+        .into_iter()
+        .filter(|p| !in_sent(p))
+        .collect();
+    if !unsent.is_empty() {
+        return Err(Error::new(format!(
+            "the vault holds commits not sent yet that change {}, and they go only with a full sync",
+            unsent.join(", ")
+        )));
+    }
     let status = git::run_raw(&vault, &args)?;
     let held: Vec<String> = status
         .split('\0')
         .filter_map(|entry| entry.get(3..))
-        .filter(|path| {
-            !path.is_empty()
-                && !sent
-                    .iter()
-                    .any(|s| *path == s.as_str() || path.starts_with(&format!("{s}/")))
-        })
+        .filter(|path| !path.is_empty() && !in_sent(path))
         .map(String::from)
         .collect();
     let synced = sync_repo(Pass {
@@ -419,6 +438,57 @@ fn project_changes(root: &Path, project: &str) -> Result<Vec<String>> {
     // No project is named with a slash, so this own-project prefix is never
     // a project's and every project but `project` is cut by `only`.
     other_projects_changes(root, "/", Some(project))
+}
+
+// The files that the commits not yet on the remote change. A commit that a
+// sync made and could not push is one: it is no longer in the status.
+fn unsent_paths(repo: &Path) -> Result<Vec<String>> {
+    if !git::has_commits(repo) {
+        return Ok(Vec::new());
+    }
+    let out = git::run_raw(
+        repo,
+        &[
+            "log",
+            "--format=",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "HEAD",
+            "--not",
+            "--remotes=origin",
+        ],
+    )?;
+    let mut paths: Vec<String> = out
+        .split(['\0', '\n'])
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+// A scoped sync sends the commits that are already here, and only the files
+// of its own project may leave in it. A commit of a full sync that could not
+// push can hold another project's files, so it waits for a full sync.
+fn refuse_unsent_of_other_projects(root: &Path, project: &str) -> Result<()> {
+    let own = format!("projects/{project}/");
+    let others: Vec<String> = unsent_paths(root)?
+        .into_iter()
+        .filter(|p| {
+            p.starts_with("projects/")
+                && !p.starts_with(&own)
+                && !crate::secrets::key_list::is_list_path(p)
+        })
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "store: this machine holds commits not sent yet that change other projects ({}), so this project's sync sends nothing. Run `az sync` to send them all",
+        others.join(", ")
+    )))
 }
 
 // The projects of a conflict, when every file of it sits inside a project.
