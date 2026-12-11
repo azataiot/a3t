@@ -5503,7 +5503,7 @@ fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
 }
 
 #[test]
-fn a_named_host_gets_a_secure_cookie_and_an_ip_address_a_plain_one() {
+fn only_a_request_marked_https_by_the_proxy_gets_a_secure_cookie() {
     let s = Sandbox::new();
     s.setup("alpha");
     let server = serve_with(
@@ -5527,11 +5527,19 @@ fn a_named_host_gets_a_secure_cookie_and_an_ip_address_a_plain_one() {
     assert_eq!(lan.status, 303);
     let set = lan.header("set-cookie").unwrap();
     assert!(!set.contains("Secure"), "{set}");
-    let login = request(
+    let bare = request(
         &server,
         "GET",
         &format!("/?az_token={TOKEN}"),
         &[("Host", "a3t.example")],
+    );
+    let set = bare.header("set-cookie").unwrap();
+    assert!(!set.contains("Secure"), "no proxy mark, no Secure: {set}");
+    let login = request(
+        &server,
+        "GET",
+        &format!("/?az_token={TOKEN}"),
+        &[("Host", "a3t.example"), ("X-Forwarded-Proto", "https")],
     );
     assert_eq!(login.status, 303);
     let set = login.header("set-cookie").unwrap();

@@ -145,31 +145,37 @@ fn refused() -> Response {
     response
 }
 
-// A named host is reached only through the TLS proxy, so its cookie can be
-// Secure and SameSite=None, and sandboxed pages send it too. A browser drops
-// a Secure cookie that a plain http page sets, so the listen address, an IP
-// address, `localhost` and a request that the proxy marks as http get a
-// plain cookie instead, and leave SameSite to the browser.
+// A browser drops a Secure cookie that a plain http page sets, and then the
+// login link leads straight back to 401. So the cookie is Secure and
+// SameSite=None, which sandboxed pages also send, only when the TLS proxy
+// says that the request came over https. Any other request gets a plain
+// cookie and leaves SameSite to the browser.
 fn secure_host(host: &str, listen: &str, headers: &HeaderMap) -> bool {
     if host.eq_ignore_ascii_case(listen) {
         return false;
     }
-    let forwarded_http = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|p| p.trim().eq_ignore_ascii_case("http"));
-    if forwarded_http {
-        return false;
-    }
-    let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
-    };
-    let name = name.trim_end_matches('.');
-    !(name.is_empty()
-        || name.eq_ignore_ascii_case("localhost")
-        || name.to_ascii_lowercase().ends_with(".localhost")
-        || name.parse::<std::net::IpAddr>().is_ok())
+    let x_forwarded = headers
+        .get_all("x-forwarded-proto")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .next()
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+    let forwarded = headers
+        .get_all(header::FORWARDED)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .next()
+        .is_some_and(|hop| {
+            hop.split(';').any(|pair| {
+                pair.trim().split_once('=').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("proto")
+                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                })
+            })
+        });
+    x_forwarded || forwarded
 }
 
 fn logged_in(access: &Access, target: &str, secure: bool) -> Response {
@@ -280,22 +286,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_named_host_behind_tls_gets_a_secure_cookie() {
-        let plain = HeaderMap::new();
+    fn only_a_request_the_proxy_marks_https_gets_a_secure_cookie() {
         let listen = "0.0.0.0:3410";
-        assert!(secure_host("a3t.example", listen, &plain));
-        assert!(secure_host("a3t.example:8443", listen, &plain));
-        assert!(!secure_host("0.0.0.0:3410", listen, &plain));
+        let plain = HeaderMap::new();
+        assert!(!secure_host("a3t.example", listen, &plain));
         assert!(!secure_host("192.168.1.20:3410", listen, &plain));
-        assert!(!secure_host("[fe80::1]:3410", listen, &plain));
-        assert!(!secure_host("localhost:3410", listen, &plain));
-        assert!(!secure_host("app.localhost", listen, &plain));
-        let mut http = HeaderMap::new();
-        http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
-        assert!(!secure_host("a3t.example", listen, &http));
         let mut https = HeaderMap::new();
         https.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         assert!(secure_host("a3t.example", listen, &https));
+        assert!(secure_host("a3t.example:8443", listen, &https));
+        assert!(!secure_host("0.0.0.0:3410", listen, &https));
+        let mut http = HeaderMap::new();
+        http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!secure_host("a3t.example", listen, &http));
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert(
+            header::FORWARDED,
+            HeaderValue::from_static("for=10.0.0.1;Proto=\"https\";host=a3t.example"),
+        );
+        assert!(secure_host("a3t.example", listen, &forwarded));
     }
 
     #[test]
