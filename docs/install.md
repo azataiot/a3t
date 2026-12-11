@@ -26,30 +26,30 @@ Each release has one archive per platform and one checksum file:
 Download the archive of your platform from the [Releases page](https://github.com/azataiot/a3t/releases), or use `curl`. The checksum file names the version, so the first line reads the tag of the latest release. On macOS:
 
 ```bash
-tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/}
-base=https://github.com/azataiot/a3t/releases/download/$tag
-curl -fsSLO "$base/az-aarch64-apple-darwin.tar.gz"
-curl -fsSLO "$base/az_${tag#v}_checksums.txt"
-shasum -a 256 --ignore-missing -c "az_${tag#v}_checksums.txt"
-tar -xzf az-aarch64-apple-darwin.tar.gz
-mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && \
+base=https://github.com/azataiot/a3t/releases/download/$tag && \
+curl -fsSLO "$base/az-aarch64-apple-darwin.tar.gz" && \
+curl -fsSLO "$base/az_${tag#v}_checksums.txt" && \
+shasum -a 256 --ignore-missing -c "az_${tag#v}_checksums.txt" && \
+tar -xzf az-aarch64-apple-darwin.tar.gz && \
+mkdir -p ~/.local/bin && mv az ~/.local/bin/az && \
 az --version
 ```
 
 On Linux:
 
 ```bash
-tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/}
-base=https://github.com/azataiot/a3t/releases/download/$tag
-curl -fsSLO "$base/az-x86_64-unknown-linux-gnu.tar.gz"
-curl -fsSLO "$base/az_${tag#v}_checksums.txt"
-sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt"
-tar -xzf az-x86_64-unknown-linux-gnu.tar.gz
-mkdir -p ~/.local/bin && mv az ~/.local/bin/az
+tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/azataiot/a3t/releases/latest) && tag=${tag##*/} && \
+base=https://github.com/azataiot/a3t/releases/download/$tag && \
+curl -fsSLO "$base/az-x86_64-unknown-linux-gnu.tar.gz" && \
+curl -fsSLO "$base/az_${tag#v}_checksums.txt" && \
+sha256sum --ignore-missing -c "az_${tag#v}_checksums.txt" && \
+tar -xzf az-x86_64-unknown-linux-gnu.tar.gz && \
+mkdir -p ~/.local/bin && mv az ~/.local/bin/az && \
 az --version
 ```
 
-For a fixed release, set `tag` to its tag, such as `tag=v0.7.1`, in place of the first line. The checksum line must say `OK`.
+Each step runs only when the one before it worked, so a failed download stops before the checksum. The checksum line must say `OK`. For a fixed release, set `tag=v0.7.1` and run the block from its second line.
 
 With `gh`, the download is one line. On macOS:
 

@@ -395,12 +395,7 @@ impl Https {
                     "{what}: for a private release repo, run az update --gh"
                 )));
             }
-            403 | 429 => {
-                return Err(Error::new(format!(
-                    "GitHub refused the release lookup ({}), often a rate limit: try again later, or run az update --gh",
-                    resp.status().as_u16()
-                )));
-            }
+            status @ (403 | 429) => return Err(refused("the release lookup", status)),
             status => {
                 return Err(Error::new(format!(
                     "GitHub answered {status} for the releases of {source}"
@@ -440,11 +435,16 @@ impl Https {
             .header("Accept", "application/octet-stream")
             .call()
             .map_err(|e| Error::new(format!("cannot download {name}: {e}")))?;
-        let status = resp.status().as_u16();
-        if status != 200 {
-            return Err(Error::new(format!(
-                "cannot download {name}: the server answered {status}"
-            )));
+        match resp.status().as_u16() {
+            200 => {}
+            status @ (403 | 429) => {
+                return Err(refused(&format!("the download of {name}"), status));
+            }
+            status => {
+                return Err(Error::new(format!(
+                    "cannot download {name}: the server answered {status}"
+                )));
+            }
         }
         resp.body_mut()
             .with_config()
@@ -452,6 +452,14 @@ impl Https {
             .read_to_vec()
             .map_err(|e| Error::new(format!("cannot download {name}: {e}")))
     }
+}
+
+// GitHub answers 403 or 429 to an unauthenticated client past its hourly
+// limit.
+fn refused(what: &str, status: u16) -> Error {
+    Error::new(format!(
+        "GitHub refused {what} ({status}), often a rate limit: try again later, or run az update --gh"
+    ))
 }
 
 type Checksums = (String, (u64, u64, u64), String, Vec<Asset>);

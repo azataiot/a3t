@@ -389,7 +389,8 @@ done
 // on 127.0.0.1, serving <root>/releases/<tag>/ as fake_gh does. Each asset
 // URL redirects once, as GitHub's do. It logs the path of each request to
 // <root>/http.log. When <root>/http-status holds a status code, it answers
-// each API call with that code. When <root>/during-archive.sh exists, it
+// each API call with that code, and <root>/download-status does the same
+// for each file. When <root>/during-archive.sh exists, it
 // runs that script before it serves an archive.
 pub fn fake_release_server(s: &Sandbox) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -435,7 +436,11 @@ fn serve_release(root: &Path, base: &str, stream: std::net::TcpStream) -> std::i
                 _ => None,
             };
             match (forced, tag) {
-                (Some(code), _) => (code.trim().parse().unwrap(), String::new(), b"{}".to_vec()),
+                (Some(code), _) => (
+                    code.trim().parse().unwrap_or(500),
+                    String::new(),
+                    b"{}".to_vec(),
+                ),
                 (None, Some(tag)) if releases.join(&tag).is_dir() => {
                     let mut names: Vec<String> = std::fs::read_dir(releases.join(&tag))?
                         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -466,6 +471,11 @@ fn serve_release(root: &Path, base: &str, stream: std::net::TcpStream) -> std::i
             if name.ends_with(".tar.gz") && script.exists() {
                 std::process::Command::new("sh").arg(&script).status()?;
             }
+            let forced = std::fs::read_to_string(root.join("download-status")).ok();
+            if let Some(code) = forced {
+                let code = code.trim().parse().unwrap_or(500);
+                return respond(stream, code, "", b"");
+            }
             match std::fs::read(releases.join(tag).join(name)) {
                 Ok(bytes) => (200, String::new(), bytes),
                 Err(_) => (404, String::new(), b"Not Found".to_vec()),
@@ -473,13 +483,22 @@ fn serve_release(root: &Path, base: &str, stream: std::net::TcpStream) -> std::i
         }
         _ => (404, String::new(), b"Not Found".to_vec()),
     };
-    let mut out = stream;
+    respond(stream, status, &headers, &body)
+}
+
+fn respond(
+    mut out: std::net::TcpStream,
+    status: u16,
+    headers: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
     write!(
         out,
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
         body.len()
     )?;
-    out.write_all(&body)?;
+    out.write_all(body)?;
     out.flush()
 }
 

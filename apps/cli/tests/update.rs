@@ -302,6 +302,22 @@ fn a_repo_with_no_release_names_the_gh_option() {
 }
 
 #[test]
+fn a_refused_download_names_the_gh_option() {
+    let s = Sandbox::new();
+    let inst = installed(&s);
+    release(&s, "99.0.0", "az 99.0.0");
+    latest(&s, "99.0.0");
+    write(&s.root.join("download-status"), "429\n");
+
+    let out = update(&s, &inst, &[]);
+    assert_fails_with(
+        &out,
+        "GitHub refused the download of az_99.0.0_checksums.txt (429), often a rate limit: try again later, or run az update --gh",
+    );
+    assert_unchanged(&inst);
+}
+
+#[test]
 fn a_rate_limit_names_the_gh_option() {
     let s = Sandbox::new();
     let inst = installed(&s);
