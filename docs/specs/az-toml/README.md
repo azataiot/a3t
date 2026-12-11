@@ -25,7 +25,7 @@ global = ["EXAMPLE_TOKEN"]
 
 ag reads the Git settings. `ag worktree add` reads `git.worktree.base` to choose the starting commit for a new worktree, and `git.worktree.path` to choose where it goes.
 
-**Implementation status.** The current CLI reads `git.worktree.path` and `git.worktree.base` for `ag worktree`, and still reads the other Git preferences from `[workflow]`.
+**Implementation status.** The current CLI reads `git.worktree.path`, `git.worktree.base` and `[git.worktree.slim]` for `ag worktree`, and still reads the other Git preferences from `[workflow]`.
 Its checker accepts unrecognized keys inside `[git]`, so a successful check does not establish support for the rest of `[git]`.
 For the current CLI, see the [configuration guide](../../configuration.md) and [bundled schema](az.schema.json).
 
@@ -49,6 +49,10 @@ The schema defines the accepted fields and types. The table gives their effectiv
 | `git.worktree.include_source` | `"store"`, `"repo"`, or `"none"` | `"store"` |
 | `git.worktree.path` | String; `{repo}` and `{name}` are replaced, and a leading `~/` is the home folder | `~/.worktrees/{repo}/{name}` |
 | `git.worktree.base` | String naming a ref | The current checkout's `HEAD` |
+| `git.worktree.slim.older_than` | A number and `m`, `h`, `d` or `w`, such as `"7d"` | Any age |
+| `git.worktree.slim.extra` | Array of folder names, or paths from the worktree root | `[]` |
+| `git.worktree.slim.exclude` | Array of folder names or paths | `[]` |
+| `git.worktree.slim.warm` | Array of shell commands | The install that the worktree's lockfiles call for |
 | `workflow.test`, `workflow.lint`, `workflow.check` | String | Empty string |
 | `workflow.excalidraw` | String | Project name |
 | `secrets.global` | Array of names matching `^[A-Z_][A-Z0-9_]*$` | Empty array |
@@ -99,6 +103,8 @@ With `"origin/main"`, it uses the local remote-tracking ref. Fetch explicitly wh
 | GIT-02 | If a file sets `git.worktree.start_from`, the draft checker SHALL reject the unknown field. | Add `start_from = "remote"` to the worktree table. Expect validation to fail, and `ag worktree` to name the file and the key. |
 | GIT-03 | When a project declares `git.worktree.path`, `ag worktree add` and `ag worktree cp` SHALL place new worktrees there. | Set the path to a folder under a temporary home. The new worktree is created at that path. |
 | GIT-04 | When a project declares both `[git.worktree]` and the legacy `[w3]` table, `ag worktree` SHALL take each setting from `[git.worktree]` first. | Set different paths in both. The new worktree goes to the `[git.worktree]` path. |
+| GIT-05 | `ag worktree slim` SHALL delete only folders that git ignores, SHALL leave the main checkout, the current, locked and pinned worktrees alone, and SHALL keep a folder that holds a file the include file copies in. | Slim a worktree with `target`, a tracked file, an untracked file and an included folder. Only `target` goes. |
+| GIT-06 | When a project declares `git.worktree.slim.extra` or `exclude`, `ag worktree slim` SHALL add those folders to the defaults or leave them out. | Add `dist` and exclude `node_modules`. `dist` goes and `node_modules` stays. |
 
 ## Worktree include source
 

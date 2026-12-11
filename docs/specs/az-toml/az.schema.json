@@ -107,6 +107,39 @@
             "base": {
               "type": "string",
               "description": "The ref a new branch of `ag worktree add` starts from. Without it, the current HEAD."
+            },
+            "slim": {
+              "type": "object",
+              "description": "What `ag worktree slim` deletes from kept worktrees and what `ag worktree warm` runs to restore them.",
+              "properties": {
+                "older_than": {
+                  "type": "string",
+                  "pattern": "^[0-9]+[mhdw]$",
+                  "description": "With --all, only worktrees git last saw work in this long ago, such as 7d."
+                },
+                "extra": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Ignored folders to delete besides the defaults: a name, or a path from the worktree root."
+                },
+                "exclude": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Folders never to delete, as names or paths."
+                },
+                "warm": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Shell commands that restore dependencies, run in the worktree. Without them, warm runs the install that the lockfiles call for."
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

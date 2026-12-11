@@ -42,7 +42,7 @@ base = "origin/main"
 ```
 
 This uses the last fetched `origin/main`. Fetch first when you need the latest remote commit.
-With no base, a new branch starts at the current checkout’s `HEAD`. The former `[w3]` table still works, below `[git.worktree]`. [Worktrees](worktree.md) has every setting.
+With no base, a new branch starts at the current checkout’s `HEAD`. `[git.worktree.slim]` sets which folders `ag worktree slim` deletes and what `ag worktree warm` runs. The former `[w3]` table still works, below `[git.worktree]`. [Worktrees](worktree.md) has every setting.
 
 ### Settings files
 

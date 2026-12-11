@@ -10,6 +10,9 @@
 | `ag wt add NAME` | Create a worktree on the new branch `NAME` and print its path. `-b BRANCH` checks out an existing branch instead, and `--base REF` starts the new branch at `REF` |
 | `ag wt cp NAME` | Copy the worktree you are in onto the new branch `NAME`, with its staged, unstaged and untracked changes, and print its path |
 | `ag wt cd [PATTERN]` | Print the path of one worktree. With more than one match on a terminal, it opens a picker. With `ag shell` loaded, it changes the directory |
+| `ag wt slim [TARGET]` | Show which ignored build and dependency folders of a kept worktree it would delete, and how much space they take. `--yes` deletes them. `--all` takes every worktree of this repository, `--all-repos` every repository with worktrees where new worktrees go |
+| `ag wt pin [TARGET]`, `unpin` | Keep a worktree out of `slim`, or let `slim` take it again. Without a target, the worktree you are in |
+| `ag wt warm [TARGET]` | Restore a slimmed worktree's dependencies. Without a target, the worktree you are in |
 | `ag wt remove TARGET` (`rm`) | Remove one worktree, named by its folder name, its branch or its path. The branch stays. A worktree with local changes or ignored files is refused; `--force` discards them. The main checkout, the worktree you are in, and a locked or nested worktree are always refused |
 
 A pattern is a regular expression on the folder name and the branch. It ignores case unless it has an uppercase letter.
@@ -17,6 +20,30 @@ A pattern is a regular expression on the folder name and the branch. It ignores 
 `add` and `cp` copy the files that `.worktreeinclude` lists from the main checkout into the new worktree, such as `.env`. `--include FILE` names another file, and `--include ""` copies nothing. If a copy fails, the worktree and its new branch are removed again.
 
 In a project with an `ag.toml` (or `az.toml`), `add` and `cp` also link the new worktree to the store, as `ag init` does: `./a3t`, and `AGENTS.md` and `.worktreeinclude` when the store has them. A machine without a store gets no links. A link that fails is a warning, and the worktree stays.
+
+## Free disk space with `slim`
+
+Agents build in their worktrees, and a kept worktree can hold gigabytes of `target`, `node_modules` and caches. `ag wt slim` deletes those folders and keeps the code, the changes and the branch, so you can come back to the worktree later and rebuild:
+
+```sh
+ag wt slim --all                 # show what would go, and how much space it frees
+ag wt slim --all --yes           # delete it
+ag wt slim --all-repos --older-than 7d --yes
+```
+
+It deletes these folders wherever they are in the worktree: `target`, `node_modules`, `.turbo`, `.next`, `.nuxt`, `.svelte-kit`, `.parcel-cache`, `.pnpm-store`, `.venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` and `.gradle`. `dist` and `build` are left out, since some projects keep files they made by hand there; `--dir dist` or `extra` below adds them.
+
+What slim never touches:
+
+- a folder that git does not ignore, so tracked files and untracked work stay
+- the main checkout and the worktree you are in
+- a locked worktree, and one you pinned with `ag wt pin`
+- a folder that holds a file the include file copies in, such as `.env`, and the `./a3t` link
+- anything behind a link: a linked folder is skipped, never followed
+
+`--older-than 7d` with `--all` or `--all-repos` skips worktrees where git saw work more recently: a commit, a checkout, a staged change or a status that refreshed the index. Edits that git has not seen yet do not count, so pin a worktree you are editing.
+
+After a slim, `ag wt list --status` shows the worktree as `slimmed`, and `ag wt cd` reminds you of `ag wt warm`. `warm` runs the commands in `[git.worktree.slim] warm`, or else the install that the worktree's lockfiles call for: `pnpm install --frozen-lockfile`, `bun install --frozen-lockfile`, `yarn install` or `npm ci` for one JavaScript lockfile, `cargo fetch` and `uv sync --frozen`. Their output goes to stderr.
 
 ## Change directory and complete with `ag shell`
 
@@ -38,7 +65,7 @@ On a terminal, `list` prints a table. In a pipe, it prints tab-separated lines w
 {"schema_version":1,"command":"list","ok":true,"data":{"worktrees":[...]},"error":null}
 ```
 
-A failure has `"ok": false` and an `error` with a `code`, such as `worktree_not_found`, `ambiguous_worktree`, `invalid_name`, `invalid_configuration`, `copy_failed` or `unsafe_removal`. The exit code is 0 on success, 1 on failure, 2 for wrong arguments, and 130 when you close the picker. `add` and `cp` report the files they copied, the links they made under `linked`, and any `warnings`.
+A failure has `"ok": false` and an `error` with a `code`, such as `worktree_not_found`, `ambiguous_worktree`, `invalid_name`, `invalid_configuration`, `copy_failed`, `unsafe_removal`, `unsafe_slim` or `warm_failed`. The exit code is 0 on success, 1 on failure, 2 for wrong arguments, and 130 when you close the picker. `add` and `cp` report the files they copied, the links they made under `linked`, and any `warnings`. `slim` reports `dry_run`, the `bytes` it frees, each worktree with its `entries`, and the `skipped` ones with a `reason`. With `--status`, `list` adds `pinned` and `slimmed` to each status.
 
 ## Settings
 
@@ -63,6 +90,18 @@ base = "origin/main"                  # without it, the current HEAD
 
 `origin/main` is the last fetched state; fetch first when you need the latest commit. `git.base_branch` and `[workflow] base` stay the pull-request target.
 
+`[git.worktree.slim]` tunes `slim` and `warm` for the project:
+
+```toml
+[git.worktree.slim]
+older_than = "7d"             # with --all, skip worktrees active this recently; m, h, d or w
+extra = ["dist"]              # more ignored folders: a name, or a path from the worktree root
+exclude = [".venv"]           # folders never to delete
+warm = ["pnpm install --frozen-lockfile", "cargo fetch"]
+```
+
+`warm` runs those commands with `sh -c` in the worktree, so read them before you warm a worktree of a project that is not yours. `extra` and `exclude` add to the ones in your own settings, and `older_than` replaces them.
+
 In `~/.config/a3t/config.toml`, the `[wt]` table holds your own defaults:
 
 ```toml
@@ -84,6 +123,11 @@ columns = ["path", "head", "branch", "state"]
 
 [wt.json]
 fields = ["path", "head", "branch", "bare", "locked", "prunable", "current"]
+
+[wt.slim]
+older_than = "14d"
+extra = ["build"]
+exclude = []
 ```
 
 | Variable | Effect |

@@ -3,6 +3,7 @@
 mod git;
 mod name;
 mod porcelain;
+pub mod slim;
 mod status;
 
 pub use git::{

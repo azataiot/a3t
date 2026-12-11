@@ -142,3 +142,26 @@ fn get_rejects_the_retired_review_setting() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn check_takes_the_worktree_slim_table_and_rejects_a_bad_age() {
+    let s = Sandbox::new();
+    let good = "[project]\nname='alpha'\n[git.worktree.slim]\nolder_than='7d'\nextra=['dist']\nexclude=['.venv']\nwarm=['cargo fetch']\n";
+    write(&s.root.join("az.toml"), good);
+    assert_ok(&s.az("east", &s.root, &["config", "check"]));
+    for (text, word) in [
+        (
+            "[project]\nname='alpha'\n[git.worktree.slim]\nolder_than='soon'\n",
+            "older_than",
+        ),
+        (
+            "[project]\nname='alpha'\n[git.worktree.slim]\nkeep=['x']\n",
+            "keep",
+        ),
+    ] {
+        write(&s.root.join("az.toml"), text);
+        let out = s.az("east", &s.root, &["config", "check"]);
+        assert!(!out.status.success(), "{text}");
+        assert!(stderr(&out).contains(word), "{}", stderr(&out));
+    }
+}

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -39,6 +40,17 @@ pub struct Layer {
     pub worktree_path: Option<String>,
     pub worktree_include: Option<String>,
     pub add_base: Option<String>,
+    pub slim: SlimLayer,
+}
+
+// `slim` settings: older_than and warm replace the ones before, extra and
+// exclude add to them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SlimLayer {
+    pub older_than: Option<Duration>,
+    pub extra: Vec<String>,
+    pub exclude: Vec<String>,
+    pub warm: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +66,10 @@ pub struct Settings {
     pub worktree_path: String,
     pub worktree_include: String,
     pub add_base: Option<String>,
+    pub slim_older_than: Option<Duration>,
+    pub slim_dirs: Vec<String>,
+    pub slim_exclude: Vec<String>,
+    pub warm: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -100,6 +116,13 @@ pub fn resolve(layers: &[Layer]) -> Settings {
         worktree_path: "~/.worktrees/{repo}/{name}".to_string(),
         worktree_include: ".worktreeinclude".to_string(),
         add_base: None,
+        slim_older_than: None,
+        slim_dirs: ag_core::worktree::slim::DEFAULT_DIRS
+            .iter()
+            .map(|dir| dir.to_string())
+            .collect(),
+        slim_exclude: Vec::new(),
+        warm: None,
     };
     for layer in layers {
         if let Some(format) = layer.format {
@@ -134,6 +157,16 @@ pub fn resolve(layers: &[Layer]) -> Settings {
         }
         if let Some(base) = &layer.add_base {
             settings.add_base = Some(base.clone());
+        }
+        if let Some(age) = layer.slim.older_than {
+            settings.slim_older_than = Some(age);
+        }
+        settings.slim_dirs.extend(layer.slim.extra.iter().cloned());
+        settings
+            .slim_exclude
+            .extend(layer.slim.exclude.iter().cloned());
+        if let Some(warm) = &layer.slim.warm {
+            settings.warm = Some(warm.clone());
         }
     }
     settings
@@ -200,6 +233,7 @@ impl FileConfig {
             worktree_path: worktree.path,
             worktree_include: worktree.include,
             add_base: add.base,
+            slim: SlimLayer::default(),
         })
     }
 }
@@ -215,6 +249,28 @@ struct UserConfig {
     table: Option<ColumnsSection>,
     plain: Option<ColumnsSection>,
     json: Option<FieldsSection>,
+    slim: Option<UserSlim>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserSlim {
+    older_than: Option<String>,
+    #[serde(default)]
+    extra: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectSlim {
+    older_than: Option<String>,
+    #[serde(default)]
+    extra: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    warm: Option<Vec<String>>,
 }
 
 impl UserConfig {
@@ -236,6 +292,20 @@ impl UserConfig {
             worktree_path: self.path,
             worktree_include: self.include,
             add_base: self.base,
+            slim: match self.slim {
+                Some(slim) => SlimLayer {
+                    older_than: slim
+                        .older_than
+                        .as_deref()
+                        .map(parse_age)
+                        .transpose()
+                        .map_err(|error| format!("[wt.slim] older_than: {error}"))?,
+                    extra: slim.extra,
+                    exclude: slim.exclude,
+                    warm: None,
+                },
+                None => SlimLayer::default(),
+            },
         })
     }
 }
@@ -248,6 +318,7 @@ struct GitWorktree {
     // Read by `ag init`; named here so that it is not an unknown key.
     #[allow(dead_code)]
     include_source: Option<IncludeSource>,
+    slim: Option<ProjectSlim>,
 }
 
 #[derive(Deserialize)]
@@ -256,6 +327,27 @@ enum IncludeSource {
     Store,
     Repo,
     None,
+}
+
+// An age such as 30m, 12h, 7d or 2w.
+pub fn parse_age(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let unit = text.chars().last().ok_or("an age such as 7d is needed")?;
+    let seconds = match unit {
+        'm' => 60,
+        'h' => 60 * 60,
+        'd' => 24 * 60 * 60,
+        'w' => 7 * 24 * 60 * 60,
+        _ => {
+            return Err(format!(
+                "{text}: give a number and m, h, d or w, such as 7d"
+            ));
+        }
+    };
+    let count: u64 = text[..text.len() - 1]
+        .parse()
+        .map_err(|_| format!("{text}: give a number and m, h, d or w, such as 7d"))?;
+    Ok(Duration::from_secs(count * seconds))
 }
 
 const HEAD_LENGTH_RANGE: &str = "head_length must be 1 to 40";
@@ -340,9 +432,24 @@ pub fn load_git_worktree(path: &Path) -> Result<Layer, String> {
         .map_err(|error: toml::de::Error| {
             at(path, &format!("[git.worktree]: {}", error.message()))
         })?;
+    let slim = match config.slim {
+        Some(slim) => SlimLayer {
+            older_than: slim
+                .older_than
+                .as_deref()
+                .map(parse_age)
+                .transpose()
+                .map_err(|error| at(path, &format!("[git.worktree.slim] older_than: {error}")))?,
+            extra: slim.extra,
+            exclude: slim.exclude,
+            warm: slim.warm,
+        },
+        None => SlimLayer::default(),
+    };
     Ok(Layer {
         worktree_path: config.path,
         add_base: config.base,
+        slim,
         ..Layer::default()
     })
 }
@@ -479,6 +586,7 @@ base = "origin/main"
             worktree_path: Some("~/wt/{repo}/{name}".to_string()),
             worktree_include: Some(".w3include".to_string()),
             add_base: Some("origin/main".to_string()),
+            slim: SlimLayer::default(),
         }
     }
 
@@ -841,5 +949,98 @@ base = "origin/main"
         let tmp = tempfile::tempdir().unwrap();
         let path = write(tmp.path(), "ag.toml", "[git]\nbase_branch = \"main\"\n");
         assert_eq!(load_git_worktree(&path), Ok(Layer::default()));
+    }
+
+    #[test]
+    fn ages_take_minutes_hours_days_or_weeks() {
+        assert_eq!(parse_age("30m"), Ok(Duration::from_secs(30 * 60)));
+        assert_eq!(parse_age("12h"), Ok(Duration::from_secs(12 * 3600)));
+        assert_eq!(parse_age("7d"), Ok(Duration::from_secs(7 * 86400)));
+        assert_eq!(parse_age(" 2w "), Ok(Duration::from_secs(14 * 86400)));
+        for bad in ["", "7", "d", "7y", "-1d", "1.5d"] {
+            assert!(parse_age(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn git_worktree_reads_the_slim_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write(
+            tmp.path(),
+            "ag.toml",
+            "[git.worktree.slim]\nolder_than = \"7d\"\nextra = [\"dist\"]\nexclude = [\".venv\"]\nwarm = [\"pnpm install\"]\n",
+        );
+        assert_eq!(
+            load_git_worktree(&path),
+            Ok(Layer {
+                slim: SlimLayer {
+                    older_than: Some(Duration::from_secs(7 * 86400)),
+                    extra: vec!["dist".into()],
+                    exclude: vec![".venv".into()],
+                    warm: Some(vec!["pnpm install".into()]),
+                },
+                ..Layer::default()
+            })
+        );
+        for (text, word) in [
+            ("[git.worktree.slim]\nolder_than = \"7y\"\n", "older_than"),
+            ("[git.worktree.slim]\nkeep = [\"x\"]\n", "keep"),
+        ] {
+            let path = write(tmp.path(), "ag.toml", text);
+            let error = load_git_worktree(&path).unwrap_err();
+            assert!(error.contains(word), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_user_slim_table_takes_no_warm_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write(
+            tmp.path(),
+            "config.toml",
+            "[wt.slim]\nolder_than = \"3d\"\nextra = [\"build\"]\n",
+        );
+        assert_eq!(
+            load_ag_user_file(&path).unwrap().slim,
+            SlimLayer {
+                older_than: Some(Duration::from_secs(3 * 86400)),
+                extra: vec!["build".into()],
+                ..SlimLayer::default()
+            }
+        );
+        let path = write(tmp.path(), "config.toml", "[wt.slim]\nwarm = [\"x\"]\n");
+        assert!(load_ag_user_file(&path).unwrap_err().contains("warm"));
+    }
+
+    #[test]
+    fn slim_folders_add_up_and_the_last_age_wins() {
+        let user = Layer {
+            slim: SlimLayer {
+                older_than: Some(Duration::from_secs(60)),
+                extra: vec!["build".into()],
+                exclude: vec![".venv".into()],
+                warm: None,
+            },
+            ..Layer::default()
+        };
+        let project = Layer {
+            slim: SlimLayer {
+                older_than: Some(Duration::from_secs(120)),
+                extra: vec!["dist".into()],
+                exclude: Vec::new(),
+                warm: Some(vec!["make deps".into()]),
+            },
+            ..Layer::default()
+        };
+        let settings = resolve(&[user, project]);
+        assert_eq!(settings.slim_older_than, Some(Duration::from_secs(120)));
+        assert!(settings.slim_dirs.contains(&"target".to_string()));
+        assert!(
+            settings
+                .slim_dirs
+                .ends_with(&["build".into(), "dist".into()])
+        );
+        assert_eq!(settings.slim_exclude, [".venv"]);
+        assert_eq!(settings.warm, Some(vec!["make deps".to_string()]));
     }
 }

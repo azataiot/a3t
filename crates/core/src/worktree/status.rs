@@ -9,6 +9,9 @@ pub struct Status {
     pub upstream: Option<String>,
     pub ahead: Option<usize>,
     pub behind: Option<usize>,
+    // Marks that ag keeps for the worktree, not read from git status.
+    pub pinned: bool,
+    pub slimmed: bool,
 }
 
 impl Status {

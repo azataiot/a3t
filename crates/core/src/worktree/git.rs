@@ -184,6 +184,24 @@ pub fn delete_branch(repo: &Path, name: &str) -> Result<(), Error> {
     run(git(repo).args(["branch", "-q", "-D", name])).map(drop)
 }
 
+// The ignored paths of a worktree, a folder that git ignores whole given
+// once, without its trailing slash.
+pub(super) fn ignored_directories(worktree: &Path) -> Result<Vec<PathBuf>, Error> {
+    let stdout = run(git(worktree).args([
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ]))?;
+    Ok(stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| path_from_bytes(entry.strip_suffix(b"/").unwrap_or(entry)))
+        .collect())
+}
+
 fn ls_files(repo: &Path, flags: &[&str]) -> Result<BTreeSet<PathBuf>, Error> {
     let stdout = run(git(repo).args(["ls-files", "-z", "--others"]).args(flags))?;
     Ok(stdout
@@ -193,13 +211,13 @@ fn ls_files(repo: &Path, flags: &[&str]) -> Result<BTreeSet<PathBuf>, Error> {
         .collect())
 }
 
-fn git(repo: &Path) -> Command {
+pub(super) fn git(repo: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo);
     command
 }
 
-fn run(command: &mut Command) -> Result<Vec<u8>, Error> {
+pub(super) fn run(command: &mut Command) -> Result<Vec<u8>, Error> {
     finish(command.output()?)
 }
 

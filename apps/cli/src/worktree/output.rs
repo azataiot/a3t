@@ -99,6 +99,10 @@ fn command_name(value: &str) -> Option<&'static str> {
         "cp" => Some("cp"),
         "cd" => Some("cd"),
         "remove" | "rm" => Some("remove"),
+        "slim" => Some("slim"),
+        "pin" => Some("pin"),
+        "unpin" => Some("unpin"),
+        "warm" => Some("warm"),
         _ => None,
     }
 }
