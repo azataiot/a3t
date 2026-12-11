@@ -223,7 +223,7 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
             Ok(synced) => synced,
             Err(e) => {
                 let vault_note = match vault_pass() {
-                    Ok(vault) => format!(". {}", vault.line),
+                    Ok(vault) => format!(". {}", vault.lines().join(". ")),
                     Err(vault) => format!(". {vault}"),
                 };
                 return Err(e.with_note(vault_note));

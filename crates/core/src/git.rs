@@ -112,8 +112,8 @@ pub fn blob(dir: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
 }
 
 // A three-way merge of one text file. `git merge-file` exits with the number
-// of conflicts it marked, so a status above zero is a result, not a failure.
-// True when the merge is clean.
+// of conflicts it marked, capped at 127, so a status from 1 to 127 is a
+// result, not a failure. True when the merge is clean.
 pub fn merge_file(
     dir: &Path,
     ours: &Path,
@@ -137,7 +137,7 @@ pub fn merge_file(
     let out = output(dir, &args)?;
     match out.status.code() {
         Some(0) => Ok((out.stdout, true)),
-        Some(n) if (1..128).contains(&n) => Ok((out.stdout, false)),
+        Some(n) if (1..=127).contains(&n) => Ok((out.stdout, false)),
         _ => stdout_of(dir, &args, out).map(|_| (Vec::new(), false)),
     }
 }
@@ -280,7 +280,41 @@ pub fn origin(dir: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::clone;
+    use super::{clone, merge_file};
+
+    #[test]
+    fn merge_file_reports_markers_past_the_capped_conflict_count() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-git-merge-file-test-{}",
+            crate::fs_util::unique_tag()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        // 300 conflicts, more than the 127 that `git merge-file` counts.
+        let side = |tag: &str| -> String {
+            (0..300)
+                .map(|i| {
+                    let context: String = (0..8).map(|j| format!("ctx{i}-{j}\n")).collect();
+                    format!("{tag}{i}\n{context}")
+                })
+                .collect()
+        };
+        for name in ["ours", "base", "theirs"] {
+            std::fs::write(root.join(name), side(name)).unwrap();
+        }
+        let (merged, clean) = merge_file(
+            &root,
+            &root.join("ours"),
+            &root.join("base"),
+            &root.join("theirs"),
+            ["ours", "base", "theirs"],
+            false,
+        )
+        .unwrap();
+        assert!(!clean);
+        let marked = String::from_utf8(merged).unwrap();
+        assert_eq!(marked.matches("<<<<<<< ours").count(), 300);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn clone_treats_leading_dash_remote_as_positional_not_option() {
