@@ -8,6 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
+use zeroize::Zeroizing;
 
 pub const RECOVERY_TAG: &str = "recovery";
 
@@ -23,12 +24,199 @@ pub fn approved_signers_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("approved_signers"))
 }
 
+// On macOS the machine key lives in the keychain. A key that is still a
+// file from an older a3t moves there the first time a command needs it.
+// Without a keychain (Linux) the key stays a 0600 file.
 pub fn load_identity() -> Result<Identity> {
-    let path = identity_path()?;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| Error::new(format!("no key at {}: run `az key init`", path.display())))?;
+    let file = identity_path()?;
+    let Some(slot) = identity_slot()? else {
+        return read_identity_file(&file);
+    };
+    match slot.find() {
+        Ok(Some(text)) => parse_identity(&text, &slot.describe()),
+        Ok(None) if file.exists() => {
+            // A failed move keeps the file, so the command still works and
+            // `az doctor` reports the key as a file. Another process may
+            // have moved it meanwhile, so the keychain is read again first.
+            let _ = migrate_identity(&slot, &file);
+            match slot.find() {
+                Ok(Some(text)) => parse_identity(&text, &slot.describe()),
+                _ => read_identity_file(&file),
+            }
+        }
+        Ok(None) => Err(Error::new(format!(
+            "no key in {}: run `az key init`",
+            slot.describe()
+        ))),
+        // A locked keychain, as over SSH, must not hide a key that is
+        // still a file.
+        Err(_) if file.exists() => read_identity_file(&file),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_identity_file(path: &Path) -> Result<Identity> {
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|_| Error::new(format!("no key at {}: run `az key init`", path.display())))?,
+    );
+    parse_identity(&text, &path.display().to_string())
+}
+
+fn parse_identity(text: &str, place: &str) -> Result<Identity> {
     Identity::from_str(text.trim())
-        .map_err(|e| Error::new(format!("{} is not an a3t key: {e}", path.display())))
+        .map_err(|e| Error::new(format!("{place} holds no a3t key: {e}")))
+}
+
+#[cfg(target_os = "macos")]
+const IDENTITY_SERVICE: &str = "a3t machine key";
+
+// The one place that holds a secret key: the macOS keychain, or a file that
+// stands in for it in debug builds.
+enum KeySlot {
+    #[cfg(target_os = "macos")]
+    Keychain {
+        account: String,
+    },
+    StandIn(PathBuf),
+}
+
+impl KeySlot {
+    fn describe(&self) -> String {
+        match self {
+            #[cfg(target_os = "macos")]
+            KeySlot::Keychain { .. } => "the keychain".to_string(),
+            KeySlot::StandIn(path) => format!("the keychain stand-in {}", path.display()),
+        }
+    }
+
+    // None only when no key is stored. Any other error is an error, so an
+    // unreadable keychain never counts as an empty one.
+    fn find(&self) -> Result<Option<Zeroizing<String>>> {
+        match self {
+            #[cfg(target_os = "macos")]
+            KeySlot::Keychain { account } => {
+                Ok(keychain_get(IDENTITY_SERVICE, account)?.map(Zeroizing::new))
+            }
+            KeySlot::StandIn(path) => match std::fs::read_to_string(path) {
+                Ok(text) => Ok(Some(Zeroizing::new(text))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            },
+        }
+    }
+
+    fn store(&self, secret: &str) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            KeySlot::Keychain { account } => keychain_add(IDENTITY_SERVICE, account, secret)
+                .map_err(|e| {
+                    Error::new(format!("cannot add the machine key to the keychain: {e}"))
+                }),
+            KeySlot::StandIn(path) => write_private(path, format!("{secret}\n").as_bytes()),
+        }
+    }
+
+    // Stores the key, then reads it back, so a key is only ever counted as
+    // stored once it can be read.
+    fn store_checked(&self, secret: &str) -> Result<()> {
+        self.store(secret)?;
+        match self.find()? {
+            Some(back) if back.trim() == secret.trim() => Ok(()),
+            _ => Err(Error::new(format!(
+                "the key read back from {} does not match the key that was stored",
+                self.describe()
+            ))),
+        }
+    }
+}
+
+// Tests and machines without a keychain set A3T_IDENTITY_KEYCHAIN_FILE to a
+// file that stands in for the keychain item. Release builds ignore that
+// variable, as they ignore A3T_RECOVERY_FILE. The account is the config
+// folder, so two config folders on one Mac keep two keys.
+fn identity_slot() -> Result<Option<KeySlot>> {
+    if cfg!(debug_assertions)
+        && let Some(path) = std::env::var_os("A3T_IDENTITY_KEYCHAIN_FILE")
+    {
+        return Ok(Some(KeySlot::StandIn(PathBuf::from(path))));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Some(KeySlot::Keychain {
+            account: config_dir()?.display().to_string(),
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
+// Moves the key file into the slot. The file is removed only after the slot
+// gives back the same key. A slot that already holds another key stops the
+// move with nothing changed.
+fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
+    let text = Zeroizing::new(std::fs::read_to_string(file)?);
+    parse_identity(&text, &file.display().to_string())?;
+    match slot.find()? {
+        Some(existing) if existing.trim() == text.trim() => {
+            std::fs::remove_file(file)?;
+            Ok(format!(
+                "removed {}: {} already holds the same key",
+                file.display(),
+                slot.describe()
+            ))
+        }
+        Some(_) => Err(Error::new(format!(
+            "{} and {} hold different keys. Nothing was changed: keep the key whose public key is in vault/recipients, and delete the other",
+            slot.describe(),
+            file.display()
+        ))),
+        None => {
+            slot.store_checked(text.trim())?;
+            std::fs::remove_file(file)?;
+            Ok(format!(
+                "key moved from {} into {}",
+                file.display(),
+                slot.describe()
+            ))
+        }
+    }
+}
+
+// For `az doctor`. It names where the key is, never the key.
+pub fn identity_line() -> String {
+    let file = match identity_path() {
+        Ok(file) => file,
+        Err(e) => return format!("machine key: {e}"),
+    };
+    let slot = match identity_slot() {
+        Ok(Some(slot)) => slot,
+        Ok(None) if file.exists() => {
+            return format!(
+                "machine key: a file at {}, as there is no keychain here",
+                file.display()
+            );
+        }
+        Ok(None) => return "machine key: none, run `az key init`".to_string(),
+        Err(e) => return format!("machine key: {e}"),
+    };
+    match (slot.find(), file.exists()) {
+        (Ok(Some(_)), false) => format!("machine key: in {}", slot.describe()),
+        (Ok(Some(_)), true) => format!(
+            "machine key: in {}, and a file at {} too. Run `az key init` to sort them out",
+            slot.describe(),
+            file.display()
+        ),
+        (Ok(None), true) => format!(
+            "machine key: a file at {}. Run `az key init` to move it into {}",
+            file.display(),
+            slot.describe()
+        ),
+        (Ok(None), false) => "machine key: none, run `az key init`".to_string(),
+        (Err(e), _) => format!("machine key: cannot read {}: {e}", slot.describe()),
+    }
 }
 
 // One file per Mac in vault/recipients and vault/signers, so two Macs that
@@ -61,12 +249,21 @@ pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
     let mut report = Vec::new();
 
     let path = identity_path()?;
-    if !path.exists() {
-        write_private(
-            &path,
-            format!("{}\n", Identity::generate().to_string().expose_secret()).as_bytes(),
-        )?;
-        report.push(format!("key created at {}", path.display()));
+    match identity_slot()? {
+        None if !path.exists() => {
+            write_private(
+                &path,
+                format!("{}\n", Identity::generate().to_string().expose_secret()).as_bytes(),
+            )?;
+            report.push(format!("key created at {}", path.display()));
+        }
+        None => {}
+        Some(slot) if path.exists() => report.push(migrate_identity(&slot, &path)?),
+        Some(slot) if slot.find()?.is_none() => {
+            slot.store_checked(Identity::generate().to_string().expose_secret())?;
+            report.push(format!("key created in {}", slot.describe()));
+        }
+        Some(_) => {}
     }
     let tag = file_tag(machine)?;
     let public = load_identity()?.to_public().to_string();
@@ -372,20 +569,34 @@ fn find_recovery() -> Result<Option<String>> {
 
 #[cfg(target_os = "macos")]
 fn keychain_store(secret: &str) -> Result<()> {
-    use security_framework::os::macos::keychain::SecKeychain;
-    SecKeychain::default()
-        .and_then(|k| k.add_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, secret.as_bytes()))
-        .map_err(|e| {
-            Error::new(format!(
-                "cannot add the recovery key to the keychain, it is never replaced: {e}"
-            ))
-        })
+    keychain_add(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, secret).map_err(|e| {
+        Error::new(format!(
+            "cannot add the recovery key to the keychain, it is never replaced: {e}"
+        ))
+    })
 }
 
 #[cfg(target_os = "macos")]
 fn keychain_find() -> Result<Option<String>> {
+    keychain_get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_add(
+    service: &str,
+    account: &str,
+    secret: &str,
+) -> std::result::Result<(), security_framework::base::Error> {
+    use security_framework::os::macos::keychain::SecKeychain;
+    SecKeychain::default()
+        .and_then(|k| k.add_generic_password(service, account, secret.as_bytes()))
+        .map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_get(service: &str, account: &str) -> Result<Option<String>> {
     const NOT_FOUND: i32 = -25300;
-    match security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+    match security_framework::passwords::get_generic_password(service, account) {
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)
             .map_err(|_| Error::new("the keychain item is not text")),
@@ -410,7 +621,93 @@ fn keychain_find() -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::ssh_public_key;
+    use super::{KeySlot, migrate_identity, ssh_public_key};
+    use age::pq::Identity;
+    use age::secrecy::ExposeSecret;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("a3t-keys-{name}-{}", crate::fs_util::unique_tag()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn new_key() -> String {
+        Identity::generate().to_string().expose_secret().to_string()
+    }
+
+    #[test]
+    fn migrate_moves_the_file_into_an_empty_slot() {
+        let dir = scratch("move");
+        let file = dir.join("identity");
+        let key = new_key();
+        std::fs::write(&file, format!("{key}\n")).unwrap();
+        let slot = KeySlot::StandIn(dir.join("keychain"));
+
+        let report = migrate_identity(&slot, &file).unwrap();
+        assert!(report.contains("key moved"), "{report}");
+        assert!(!file.exists());
+        assert_eq!(slot.find().unwrap().unwrap().trim(), key);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_removes_a_file_that_repeats_the_stored_key() {
+        let dir = scratch("same");
+        let file = dir.join("identity");
+        let key = new_key();
+        std::fs::write(&file, &key).unwrap();
+        let slot = KeySlot::StandIn(dir.join("keychain"));
+        slot.store(&key).unwrap();
+
+        let report = migrate_identity(&slot, &file).unwrap();
+        assert!(report.contains("already holds the same key"), "{report}");
+        assert!(!file.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_changes_nothing_when_the_keys_differ() {
+        let dir = scratch("differ");
+        let file = dir.join("identity");
+        let (stored, other) = (new_key(), new_key());
+        std::fs::write(&file, &other).unwrap();
+        let slot = KeySlot::StandIn(dir.join("keychain"));
+        slot.store(&stored).unwrap();
+
+        let err = migrate_identity(&slot, &file).unwrap_err().to_string();
+        assert!(err.contains("different keys"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        assert_eq!(slot.find().unwrap().unwrap().trim(), stored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_keeps_the_file_when_the_slot_cannot_store() {
+        let dir = scratch("nostore");
+        let file = dir.join("identity");
+        let key = new_key();
+        std::fs::write(&file, &key).unwrap();
+        let slot = KeySlot::StandIn(dir.join("missing-folder/keychain"));
+
+        assert!(migrate_identity(&slot, &file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), key);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_refuses_a_file_that_holds_no_key() {
+        let dir = scratch("bad");
+        let file = dir.join("identity");
+        std::fs::write(&file, "not a key\n").unwrap();
+        let slot = KeySlot::StandIn(dir.join("keychain"));
+
+        assert!(migrate_identity(&slot, &file).is_err());
+        assert!(file.exists());
+        assert!(slot.find().unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn ssh_public_key_skips_principal_and_options_with_key_prefixes() {
