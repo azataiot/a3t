@@ -56,7 +56,7 @@ With no base override, w3 uses the current checkout’s `HEAD`.
 | Variable | Effect |
 |---|---|
 | `A3T_HOME` | the folder of the store clone, in place of `~/.a3t` |
-| `A3T_CONFIG_DIR` | the folder of the key and of your settings, in place of `~/.config/a3t` |
+| `A3T_CONFIG_DIR` | the folder of the keys and of your settings, in place of `~/.config/a3t`. On macOS each folder has its own key in the keychain |
 | `A3T_MACHINE` | the machine name that `az setup` records, in place of the short host name |
 | `A3T_AGENT` | the agent name on replies and hand-off records |
 | `A3T_RELEASE_REPO` | the `owner/name` repository for `az update` (build time in release builds, also run time in debug builds) |
@@ -70,6 +70,7 @@ With no base override, w3 uses the current checkout’s `HEAD`.
 | Docs, sheets, pages, memory, skills, rules | `~/.a3t`, synced with the store remote | one copy for all repos, the same on each machine after `az sync` |
 | Files for one machine only | `./a3t/local` in each repo, never synced. A lost disk loses them | scratch data stays out of git and off the other machines |
 | Secrets | `~/.a3t/vault`, a separate repository, never on the web host | the web host and the store remote hold no secret value |
-| This machine’s key | `~/.config/a3t/identity` | it never enters a repository |
-| Your settings | `config.toml`, in the same folder as the key | they are per machine |
+| This machine’s key | the login keychain on macOS, `~/.config/a3t/identity` on Linux | it never enters a repository |
+| This machine’s signing key | `~/.config/a3t/signing` | git and `ssh-keygen` read it from a file |
+| Your settings | `config.toml`, in the same folder as the signing key | they are per machine |
 | Project settings | `az.toml` in each repo | the repo names its own project |

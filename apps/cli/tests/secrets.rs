@@ -80,7 +80,7 @@ fn a_secret_set_on_one_mac_runs_on_the_other_after_approve_and_rotate() {
     let item = s
         .a3t_home("west")
         .join("vault/projects/app/base/DATABASE_URL");
-    assert!(open_with(&s.config_dir("west").join("identity"), &newest(&item)).is_some());
+    assert!(open_with(&s.identity_file("west"), &newest(&item)).is_some());
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn rotate_after_removing_a_mac_leaves_nothing_it_can_open() {
     assert_ok(&s.az("east", &s.root, &["sync"]));
     assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
     let item = s.a3t_home("east").join("vault/projects/app/base/API_KEY");
-    let west_key = s.config_dir("west").join("identity");
+    let west_key = s.identity_file("west");
     assert!(open_with(&west_key, &newest(&item)).is_some());
 
     std::fs::remove_file(s.a3t_home("east").join("vault/recipients/west")).unwrap();
@@ -2744,4 +2744,165 @@ fn recovery_does_not_wedge_when_vault_or_store_fails() {
     assert_ok(&cmd.output().unwrap());
     assert!(recovery_file.exists());
     assert!(vault.join("recipients/recovery").exists());
+}
+
+fn new_age_key() -> String {
+    use age::secrecy::ExposeSecret;
+    age::pq::Identity::generate()
+        .to_string()
+        .expose_secret()
+        .to_string()
+}
+
+fn write_key_file(s: &Sandbox, machine: &str, key: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = s.config_dir(machine);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("identity");
+    std::fs::write(&file, format!("{key}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    file
+}
+
+#[test]
+fn key_init_moves_a_key_file_into_the_keychain() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let key = new_age_key();
+    let file = write_key_file(&s, "east", &key);
+
+    let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
+    assert!(doctor.contains("machine key: a file at"), "{doctor}");
+    assert!(doctor.contains("Run `az key init` to move it"), "{doctor}");
+
+    let out = s.az("east", &s.root, &["key", "init"]);
+    assert_ok(&out);
+    assert!(stdout(&out).contains("key moved from"), "{}", stdout(&out));
+    assert!(!file.exists(), "the key file must be gone after the move");
+    let stored = std::fs::read_to_string(s.identity_file("east")).unwrap();
+    assert_eq!(stored.trim(), key);
+    let recipient = s.a3t_home("east").join("vault/recipients/east");
+    let public = age::pq::Identity::from_str(&key).unwrap().to_public();
+    assert_eq!(
+        std::fs::read_to_string(recipient).unwrap().trim(),
+        public.to_string()
+    );
+
+    let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
+    assert!(doctor.contains("machine key: in the keychain"), "{doctor}");
+
+    let again = s.az("east", &s.root, &["key", "init"]);
+    assert_ok(&again);
+    assert!(
+        stdout(&again).contains("already has its keys"),
+        "{}",
+        stdout(&again)
+    );
+}
+
+#[test]
+fn the_first_command_that_needs_the_key_moves_a_key_file() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
+
+    // The layout of an older a3t: the key is a file and the keychain is empty.
+    let slot = s.identity_file("east");
+    let key = std::fs::read_to_string(&slot).unwrap();
+    std::fs::remove_file(&slot).unwrap();
+    let file = write_key_file(&s, "east", key.trim());
+
+    assert_eq!(run_print(&s, "east", &east, &[], "API_KEY"), SECRET);
+    assert!(!file.exists());
+    assert_eq!(std::fs::read_to_string(&slot).unwrap().trim(), key.trim());
+}
+
+#[test]
+fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    let stored = std::fs::read_to_string(s.identity_file("east")).unwrap();
+    let other = new_age_key();
+    let file = write_key_file(&s, "east", &other);
+
+    let out = s.az("east", &s.root, &["key", "init"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let said = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(said.contains("hold different keys"), "{said}");
+    assert!(
+        !said.contains(&other) && !said.contains(stored.trim()),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), other);
+    assert_eq!(
+        std::fs::read_to_string(s.identity_file("east")).unwrap(),
+        stored
+    );
+
+    let doctor = stdout(&s.az("east", &east, &["doctor"]));
+    assert!(doctor.contains("a different key is a file at"), "{doctor}");
+}
+
+#[test]
+fn key_init_removes_a_file_that_repeats_the_keychain_key() {
+    let s = Sandbox::new();
+    s.machine("east");
+    let stored = std::fs::read_to_string(s.identity_file("east")).unwrap();
+    let file = write_key_file(&s, "east", stored.trim());
+    let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
+    assert!(
+        doctor.contains("the same key is still a file at"),
+        "{doctor}"
+    );
+
+    let out = s.az("east", &s.root, &["key", "init"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("already holds the same key"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!file.exists());
+}
+
+// The real keychain is never touched by a test, so this case runs only where
+// there is none.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn without_a_keychain_the_machine_key_stays_a_file() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let bin = env!("CARGO_BIN_EXE_az");
+    let no_keychain = |args: &[&str]| {
+        let mut cmd = s.command(bin, "east", &s.root, args);
+        cmd.env_remove("A3T_IDENTITY_KEYCHAIN_FILE");
+        cmd.output().unwrap()
+    };
+
+    let out = no_keychain(&["key", "init"]);
+    assert_ok(&out);
+    assert!(stdout(&out).contains("key created at"), "{}", stdout(&out));
+    assert!(s.config_dir("east").join("identity").is_file());
+    assert!(!s.identity_file("east").exists());
+
+    let doctor = stdout(&no_keychain(&["doctor"]));
+    assert!(doctor.contains("as there is no keychain here"), "{doctor}");
+}
+
+#[test]
+fn an_unreadable_keychain_falls_back_to_a_key_file_that_is_still_there() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
+    let slot = s.identity_file("east");
+    let key = std::fs::read_to_string(&slot).unwrap();
+    std::fs::remove_file(&slot).unwrap();
+    write_key_file(&s, "east", key.trim());
+    // A folder in place of the stand-in makes every read of it fail, as a
+    // locked keychain does.
+    std::fs::create_dir(&slot).unwrap();
+
+    assert_eq!(run_print(&s, "east", &east, &[], "API_KEY"), SECRET);
+    let doctor = stdout(&s.az("east", &east, &["doctor"]));
+    assert!(doctor.contains("Commands use the file at"), "{doctor}");
 }

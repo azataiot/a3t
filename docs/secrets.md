@@ -37,6 +37,10 @@ global = ["OPENAI_API_KEY"]
 
 Every secret is encrypted with [age](https://age-encryption.org) to each machine’s key and to an offline recovery key. Each write adds a version, so nothing is overwritten. A delete leaves a marker that keeps the secret deleted on every machine.
 
+On macOS `az key init` keeps the key of the machine in the login keychain, as the item `a3t machine key`. A key from an older a3t that is still the file `~/.config/a3t/identity` moves into the keychain at the first command that needs it, or at `az key init`. The file is deleted only after the keychain gives back the same key. If the keychain and the file hold different keys, nothing changes: keep the key whose public key is in `recipients/` of the vault and delete the other. `az doctor` says where the key is. On Linux the key stays a file.
+
+Over SSH the login keychain of a Mac can be locked. While the key is still a file, a3t uses the file. After the move, run `security unlock-keychain` first. After `az update` replaces the binary, macOS can ask one time whether `az` may read the key.
+
 `az key recovery` makes the recovery key one time and stores it in the macOS keychain. It runs on macOS only. Run `az secrets rotate` after it, so every secret also opens with the recovery key.
 
 ## Add a machine

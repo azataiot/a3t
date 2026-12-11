@@ -64,6 +64,7 @@ impl Sandbox {
                 "A3T_RECOVERY_FILE",
                 self.root.join("home").join(format!("recovery-{machine}")),
             )
+            .env("A3T_IDENTITY_KEYCHAIN_FILE", self.identity_file(machine))
             .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("XDG_CONFIG_HOME")
@@ -292,6 +293,13 @@ impl Sandbox {
 
     pub fn config_dir(&self, machine: &str) -> PathBuf {
         self.root.join("home").join(format!("config-{machine}"))
+    }
+
+    // Stands in for the keychain item that holds the machine key.
+    pub fn identity_file(&self, machine: &str) -> PathBuf {
+        self.root
+            .join("home")
+            .join(format!("keychain-identity-{machine}"))
     }
 
     pub fn machine(&self, machine: &str) -> PathBuf {
