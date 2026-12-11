@@ -60,6 +60,7 @@ ag gives you these things:
 - **Large data by pointer**: a dataset stays on a Xet hub. The store keeps one small file with the pinned revision.
 - **Worktrees for parallel agents**: `ag wt add` gives each agent its own checkout on a new branch, with the files that `.worktreeinclude` lists, such as `.env`, copied in and the store linked. `ag wt cd` and `ag wt list` find them again, and `ag wt slim` frees the space their build folders take once you keep them.
 - **No service to operate**: agents use local files and `ag`. The store is a git repository. The web view is optional.
+- **Or one server for everyone**: `ag server` holds the docs, comments, reviews and memory in one place. Machines use it with `ag remote`, agents through its API or MCP, and each write records who made it, such as "claude, started by Ana, on dev". New and still changing: see [The ag server](docs/server.md).
 ## How it works
 
 ```mermaid
@@ -106,6 +107,7 @@ Three terms are used in this file:
 | [Datasets](docs/datasets.md) | Large data on a Xet hub |
 | [Secrets](docs/secrets.md) | The vault, layers, keys, and how to add a machine |
 | [Web view](docs/web-view.md) | `ag serve` |
+| [The ag server](docs/server.md) | `ag server`, `ag remote`, tokens, the JSON API and MCP |
 | [Configuration and file layout](docs/configuration.md) | `ag.toml`, settings files, environment variables, where things live |
 | [Security model](docs/security.md) | What the vault and `serve` protect, and what they do not |
 | [Develop and release](docs/development.md) | Tests, checks and the release process |

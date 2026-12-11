@@ -18,7 +18,8 @@
 | `ag config check [--file PATH]`, `ag config schema` | Validate project settings or print the bundled schema |
 | `ag url <doc>` | Print the web address of a doc |
 | `ag search <words>` | Search the docs of all projects and of the user scope |
-| `ag comments <doc>` | Read the comments on a doc, or answer one with `reply` |
+| `ag comments <doc>` | Read the comments on a doc, or answer one with `reply`. With an ag server, `add` adds one |
+| `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit |
 | `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
 | `ag docs check`, `ag docs fold` | Validate the typed questions of a doc, or make flat docs into folders |
@@ -32,6 +33,8 @@
 | `ag key init`, `recovery`, `approve` | The keys of this machine |
 | `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
 | `ag serve` | Serve the store as web pages |
+| `ag server init`, `start`, `import`, `person`, `token`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
+| `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |
 | `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
 | `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. The hooks call them under the former name, `az` |
