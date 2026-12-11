@@ -14,6 +14,10 @@ pub struct UserSettings {
     owner: Owner,
     #[serde(default, skip_serializing_if = "HubSettings::is_empty")]
     hub: HubSettings,
+    // `ag worktree` reads its own `[wt]` table; kept as written so that an
+    // update of the other settings does not drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wt: Option<toml::Table>,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]

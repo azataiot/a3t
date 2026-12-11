@@ -4,7 +4,9 @@ mod data_cmd;
 mod docs_cmd;
 mod secrets_cmd;
 mod serve;
+mod shell;
 mod view;
+mod worktree;
 
 use ag_core::{
     Home, Project, config, doctor, init, migrate, rules, setup, sync, update, user_settings,
@@ -12,6 +14,7 @@ use ag_core::{
 };
 use agents_cmd::{HookEvent, HooksAction, MemoryAction, RulesAction, SkillsAction};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap_complete::CompleteEnv;
 use data_cmd::{DataAction, PagesAction, SheetsAction};
 use docs_cmd::{CommentAction, DocsAction, ReviewRequest};
 use secrets_cmd::{KeyAction, Outcome, SecretsAction};
@@ -123,6 +126,16 @@ enum Command {
     },
     /// Link this repo to its project folder as ./a3t
     Init,
+    /// Git worktrees: list, add, copy, enter and remove them
+    #[command(visible_alias = "wt")]
+    Worktree(worktree::WorktreeArgs),
+    /// Print the shell code that makes `ag worktree cd` change directory and adds completion
+    Shell {
+        #[arg(value_name = "SHELL", help = "The shell of the rc file")]
+        shell: shell::Shell,
+        #[arg(long, help = "Also define `w3` as `ag worktree`, for hands used to w3")]
+        w3: bool,
+    },
     /// Read or validate project settings from ag.toml
     Config {
         #[command(subcommand)]
@@ -316,7 +329,7 @@ fn notices(name: &str, command: &Command) {
     // person at a terminal only, and never from an agent hook.
     if matches!(
         command,
-        Command::Guard | Command::Hook { .. } | Command::Migrate { .. }
+        Command::Guard | Command::Hook { .. } | Command::Migrate { .. } | Command::Shell { .. }
     ) || !std::io::stderr().is_terminal()
     {
         return;
@@ -337,9 +350,26 @@ fn notices(name: &str, command: &Command) {
 
 fn main() -> ExitCode {
     let name = invoked_name();
-    let matches = Cli::command().name(name).bin_name(name).get_matches();
+    // `COMPLETE=<shell> ag` prints the completion that `ag shell` loads,
+    // and answers the shell's completion requests.
+    CompleteEnv::with_factory(move || Cli::command().name(name).bin_name(name)).complete();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let matches = match Cli::command()
+        .name(name)
+        .bin_name(name)
+        .try_get_matches_from(&args)
+    {
+        Ok(matches) => matches,
+        Err(e) if worktree::names_worktree(&args) => return worktree::parse_error(&args, &e),
+        Err(e) => e.exit(),
+    };
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     notices(name, &cli.command);
+    match cli.command {
+        Command::Worktree(worktree_args) => return worktree::run(worktree_args, &args),
+        Command::Shell { shell, w3 } => return shell_cmd(name, shell, w3),
+        _ => {}
+    }
     match run(cli) {
         Ok(Outcome { lines, code }) => {
             for line in lines {
@@ -505,6 +535,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Hook { .. }
         | Command::Update { .. }
         | Command::Config { .. }
+        | Command::Worktree(_)
+        | Command::Shell { .. }
         | Command::Migrate { .. } => {
             unreachable!("handled above")
         }
@@ -543,6 +575,23 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         } => docs_cmd::comments(&home, &cwd, &doc, user, project, action)?,
     };
     Ok(lines.into())
+}
+
+fn shell_cmd(name: &str, shell: shell::Shell, w3: bool) -> ExitCode {
+    // The path the command was called by, so that `az shell` completes `az`.
+    let exe = invoked_path()
+        .and_then(|path| std::path::absolute(path).ok())
+        .or_else(|| std::env::current_exe().ok());
+    match exe {
+        Some(exe) => {
+            print!("{}", shell::script(shell, name, &exe, w3));
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("{name}: cannot find the {name} binary");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn migrate_cmd(yes: bool, keep: bool) -> ag_core::Result<Outcome> {

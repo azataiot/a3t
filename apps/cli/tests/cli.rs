@@ -2282,6 +2282,45 @@ fn user_settings(s: &Sandbox, machine: &str) -> String {
 }
 
 #[test]
+fn setup_keeps_the_worktree_settings_of_the_user() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let path = s.config_dir("alpha").join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\n[wt]\nhead_length = 12\n")).unwrap();
+    assert_ok(&s.az("alpha", &s.root, &["setup", "--owner", "kim"]));
+    let after = user_settings(&s, "alpha");
+    assert!(after.contains("name = \"kim\""), "{after}");
+    assert!(after.contains("[wt]\nhead_length = 12"), "{after}");
+}
+
+#[test]
+fn a_new_worktree_of_a_project_links_the_store() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.repo("proj", "[project]\nname = \"proj\"\nstore = \"a3t\"\n");
+    s.git(&repo, &["add", "az.toml"]);
+    s.git(&repo, &["commit", "--quiet", "-m", "project"]);
+    let place = s.root.join("trees");
+    let out = s
+        .command(
+            env!("CARGO_BIN_EXE_ag"),
+            "alpha",
+            &repo,
+            &["wt", "add", "topic", "--format", "json"],
+        )
+        .env("A3T_WT_PATH", format!("{}/{{name}}", place.display()))
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["data"]["linked"][0], "./a3t", "{value}");
+    assert_eq!(value["data"]["warnings"], serde_json::json!([]), "{value}");
+    let link = std::fs::read_link(place.join("topic/a3t")).unwrap();
+    assert_eq!(link, s.a3t_home("alpha").join("projects/proj"));
+}
+
+#[test]
 fn a_first_setup_needs_the_remotes_of_the_user() {
     let s = Sandbox::new();
     let store = s.remote("store.git");

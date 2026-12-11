@@ -58,6 +58,7 @@ ag gives you these things:
 - **Secrets that agents use but do not see**: `ag secrets run -- <command>` passes secrets to a command. `ag` itself never prints a value, and a guard hook refuses a tool call that names a key file.
 - **Clean project repos**: the data is behind the `./a3t` link, and git ignores the link. Your project history holds no agent docs, memory or rules.
 - **Large data by pointer**: a dataset stays on a Xet hub. The store keeps one small file with the pinned revision.
+- **Worktrees for parallel agents**: `ag wt add` gives each agent its own checkout on a new branch, with the files that `.worktreeinclude` lists, such as `.env`, copied in and the store linked. `ag wt cd` and `ag wt list` find them again.
 - **No service to operate**: agents use local files and `ag`. The store is a git repository. The web view is optional.
 ## How it works
 
@@ -99,6 +100,7 @@ Three terms are used in this file:
 | [Set up with an agent](docs/agent-setup.md) | The steps that a coding agent follows to install and set up ag |
 | [Commands and agent hooks](docs/commands.md) | Every command, and the hooks for each agent |
 | [Docs, sheets and pages](docs/documents.md) | Docs, review rounds, briefs, hand-off records, sheets and pages |
+| [Worktrees](docs/worktree.md) | `ag worktree`: list, add, copy, enter and remove git worktrees, and `ag shell` |
 | [Rules and skills](docs/rules-and-skills.md) | Project and global rules, project and hub skills |
 | [Memory](docs/memory.md) | Agent memory in the store |
 | [Datasets](docs/datasets.md) | Large data on a Xet hub |

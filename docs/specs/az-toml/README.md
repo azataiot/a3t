@@ -16,18 +16,17 @@ use_worktree = true
 
 [git.worktree]
 include_source = "store"
-
-[w3.add]
+path = "~/.worktrees/{repo}/{name}"
 base = "origin/main"
 
 [secrets]
 global = ["EXAMPLE_TOKEN"]
 ```
 
-ag reads the Git settings. w3 reads `w3.add.base` to choose the starting commit for a new worktree.
+ag reads the Git settings. `ag worktree add` reads `git.worktree.base` to choose the starting commit for a new worktree, and `git.worktree.path` to choose where it goes.
 
-**Implementation status.** The current CLI still reads Git preferences from `[workflow]`.
-Its checker accepts unrecognized top-level tables, so a successful check does not establish support for `[git]`.
+**Implementation status.** The current CLI reads `git.worktree.path` and `git.worktree.base` for `ag worktree`, and still reads the other Git preferences from `[workflow]`.
+Its checker accepts unrecognized keys inside `[git]`, so a successful check does not establish support for the rest of `[git]`.
 For the current CLI, see the [configuration guide](../../configuration.md) and [bundled schema](az.schema.json).
 
 ## Reading the contract
@@ -48,6 +47,8 @@ The schema defines the accepted fields and types. The table gives their effectiv
 | `workflow.release` | String | `none` |
 | `git.use_worktree` | Boolean | `false` |
 | `git.worktree.include_source` | `"store"`, `"repo"`, or `"none"` | `"store"` |
+| `git.worktree.path` | String; `{repo}` and `{name}` are replaced, and a leading `~/` is the home folder | `~/.worktrees/{repo}/{name}` |
+| `git.worktree.base` | String naming a ref | The current checkout's `HEAD` |
 | `workflow.test`, `workflow.lint`, `workflow.check` | String | Empty string |
 | `workflow.excalidraw` | String | Project name |
 | `secrets.global` | Array of names matching `^[A-Z_][A-Z0-9_]*$` | Empty array |
@@ -88,13 +89,16 @@ The version identifies the configuration contract. Before 1.0, a release can cha
 
 ## Worktree creation
 
-w3 owns the starting ref for `w3 add`. With no configured base, it uses the current checkout’s `HEAD`.
+`ag worktree add` takes its starting ref from `git.worktree.base`. With no configured base, it uses the current checkout’s `HEAD`.
 With `"origin/main"`, it uses the local remote-tracking ref. Fetch explicitly when the task requires the latest remote commit.
+`[w3]` is the table of w3, which `ag worktree` replaced. ag still reads it, below `[git.worktree]`, so a project that set it keeps working.
 
 | ID | EARS acceptance criterion | Test |
 |---|---|---|
-| GIT-01 | When a project declares `[w3.add]`, ag SHALL treat the table as extension data. | Set the PR target to `staging` and the w3 base to `origin/main`. Validation passes and the PR target remains `staging`. |
-| GIT-02 | If a file sets `git.worktree.start_from`, the draft checker SHALL reject the unknown field. | Add `start_from = "remote"` to the worktree table. Expect validation to fail. |
+| GIT-01 | When a project declares `git.worktree.base`, `ag worktree add` SHALL start new branches at that ref, and the pull-request target SHALL stay `git.base_branch`. | Set the PR target to `staging` and the worktree base to `origin/main`. Validation passes, a new worktree starts at `origin/main`, and the PR target remains `staging`. |
+| GIT-02 | If a file sets `git.worktree.start_from`, the draft checker SHALL reject the unknown field. | Add `start_from = "remote"` to the worktree table. Expect validation to fail, and `ag worktree` to name the file and the key. |
+| GIT-03 | When a project declares `git.worktree.path`, `ag worktree add` and `ag worktree cp` SHALL place new worktrees there. | Set the path to a folder under a temporary home. The new worktree is created at that path. |
+| GIT-04 | When a project declares both `[git.worktree]` and the legacy `[w3]` table, `ag worktree` SHALL take each setting from `[git.worktree]` first. | Set different paths in both. The new worktree goes to the `[git.worktree]` path. |
 
 ## Worktree include source
 

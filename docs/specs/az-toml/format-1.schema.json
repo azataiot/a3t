@@ -100,6 +100,15 @@
                 "none"
               ],
               "default": "store"
+            },
+            "path": {
+              "type": "string",
+              "description": "Where `ag worktree add` and `cp` put a new worktree. {repo} and {name} are replaced, and a leading ~/ is the home folder.",
+              "default": "~/.worktrees/{repo}/{name}"
+            },
+            "base": {
+              "type": "string",
+              "description": "The ref a new branch of `ag worktree add` starts from. Without it, the current HEAD."
             }
           },
           "additionalProperties": false
