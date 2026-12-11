@@ -2,6 +2,7 @@ use super::{config_dir, run_dir_prefix};
 use crate::Result;
 use serde_json::Value;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 pub const MESSAGE: &str = "a3t guard: this call names an a3t key or a decrypted secret, so it is refused. Use `az secrets run -- <command>` to pass secrets to a command.";
@@ -493,12 +494,15 @@ fn bracket_class(p: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
 // a leading dot, which fails closed.
 fn glob_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    glob_match_chars(&p, name)
+    glob_match_chars(&p, name, &mut Vec::new())
 }
 
 // As glob_match, with the pattern already lowercased and split into chars.
-fn glob_match_chars(p: &[char], name: &str) -> bool {
-    let n: Vec<char> = name.to_lowercase().chars().collect();
+// `n` holds the lowercased name; pass the same buffer for every entry of a
+// folder so it is allocated once.
+fn glob_match_chars(p: &[char], name: &str, n: &mut Vec<char>) -> bool {
+    n.clear();
+    n.extend(name.chars().flat_map(char::to_lowercase));
     let (mut pi, mut ni) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while ni < n.len() {
@@ -618,25 +622,7 @@ impl Scope {
             return visit(&cur);
         };
         if first == "**" {
-            if self.walk(cur.clone(), rest, visit) {
-                return true;
-            }
-            let Ok(entries) = std::fs::read_dir(&cur) else {
-                return false;
-            };
-            for entry in entries.flatten() {
-                if !self.spend() {
-                    return true;
-                }
-                let path = entry.path();
-                if visit(&path) {
-                    return true;
-                }
-                if entry.file_type().is_ok_and(|t| t.is_dir()) && self.walk(path, comps, visit) {
-                    return true;
-                }
-            }
-            return false;
+            return self.walk_tree(cur, rest, visit, &mut HashSet::new());
         }
         if !has_glob(first) {
             return self.walk(cur.join(first), rest, visit);
@@ -645,13 +631,52 @@ impl Scope {
             return false;
         };
         let pattern: Vec<char> = first.to_lowercase().chars().collect();
+        let mut name = Vec::new();
         for entry in entries.flatten() {
             if !self.spend() {
                 return true;
             }
-            if glob_match_chars(&pattern, &entry.file_name().to_string_lossy())
+            if glob_match_chars(&pattern, &entry.file_name().to_string_lossy(), &mut name)
                 && self.walk(entry.path(), rest, visit)
             {
+                return true;
+            }
+        }
+        false
+    }
+
+    // `**`: tries the rest of the pattern at `cur` and at every folder below
+    // it. Links to folders are followed, as the shell may follow them; `seen`
+    // holds the folders already read, with links followed, so a link loop is
+    // read once.
+    fn walk_tree(
+        &self,
+        cur: PathBuf,
+        rest: &[String],
+        visit: &mut dyn FnMut(&Path) -> bool,
+        seen: &mut HashSet<PathBuf>,
+    ) -> bool {
+        if self.walk(cur.clone(), rest, visit) {
+            return true;
+        }
+        let Ok(real) = std::fs::canonicalize(&cur) else {
+            return false;
+        };
+        if !seen.insert(real) {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            if !self.spend() {
+                return true;
+            }
+            let path = entry.path();
+            if visit(&path) {
+                return true;
+            }
+            if path.is_dir() && self.walk_tree(path, rest, visit, seen) {
                 return true;
             }
         }
@@ -766,9 +791,13 @@ impl Scope {
         let Some(bases) = self.bases(&words, cwd) else {
             return true;
         };
+        // A cruder split as well, for text the shell reading mangles; a word
+        // both readings give is checked once.
         split_words(text, &mut words);
+        let mut checked = HashSet::new();
         words
             .iter()
+            .filter(|w| checked.insert(w.as_str()))
             .any(|w| self.word_names_secret(w, &bases) || self.spent())
     }
 }
@@ -1097,5 +1126,35 @@ mod tests {
         ] {
             assert!(!refuses(&f, command), "should pass: {command}");
         }
+    }
+
+    // `**` follows links to folders: a key folder reached only through a
+    // linked folder is still found, and a link loop is read once.
+    #[test]
+    fn double_star_follows_linked_folders_once() {
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = tmp.join(format!("guard-links-{}", crate::fs_util::unique_tag()));
+        let config = root.join("data/cfg/a3t");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("identity"), "not a real key\n").unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(root.join("data/cfg"), home.join(".config")).unwrap();
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join("a")).unwrap();
+        std::fs::write(work.join("a/notes.md"), "notes\n").unwrap();
+        std::os::unix::fs::symlink(&work, work.join("a/loop")).unwrap();
+        let scope = Scope::new(&config, Some(&home));
+        let check = |command: &str| {
+            let event = serde_json::json!({
+                "tool_name": "Bash",
+                "cwd": work,
+                "tool_input": {"command": command},
+            });
+            names_secret(&event.to_string(), Some(&event), &work, &scope)
+        };
+        assert!(check("cat ~/**/a3t/identity"));
+        assert!(!check("ls **/*.md"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
