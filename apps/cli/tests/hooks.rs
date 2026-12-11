@@ -236,6 +236,67 @@ fn a_sync_conflict_at_session_start_is_one_line_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_session_hook_syncs_its_own_project_and_leaves_the_others() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.repo("myapp", A3T);
+    let home = s.a3t_home("alpha");
+    write(&home.join("projects/myapp/docs/mine/index.md"), "mine\n");
+    write(&home.join("projects/other/docs/draft/index.md"), "half\n");
+
+    let out = s.az("alpha", &repo, &["hook", "session-start"]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), "", "{}", stdout(&out));
+    let remote = remote_files(&home);
+    assert!(
+        remote.contains("projects/myapp/docs/mine/index.md"),
+        "{remote}"
+    );
+    assert!(!remote.contains("projects/other/"), "{remote}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("projects/other/docs/draft/index.md")).unwrap(),
+        "half\n"
+    );
+
+    // A plain sync takes every project.
+    assert_ok(&s.az("alpha", &s.root, &["sync"]));
+    assert!(remote_files(&home).contains("projects/other/docs/draft/index.md"));
+}
+
+#[test]
+fn a_session_hook_pulls_around_a_draft_in_another_project() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    s.setup("beta");
+    let repo = s.repo("myapp", A3T);
+    let theirs = "projects/other/docs/note/index.md";
+    let draft = "projects/other/docs/draft/index.md";
+    write(&s.a3t_home("beta").join(theirs), "beta\n");
+    assert_ok(&s.az("beta", &s.root, &["sync"]));
+    let alpha = s.a3t_home("alpha");
+    write(&alpha.join(draft), "half\n");
+    write(&alpha.join("projects/myapp/docs/mine/index.md"), "mine\n");
+
+    let out = s.az("alpha", &repo, &["hook", "session-start"]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), "", "{}", stdout(&out));
+    let remote = remote_files(&alpha);
+    assert!(
+        remote.contains("projects/myapp/docs/mine/index.md"),
+        "{remote}"
+    );
+    assert!(!remote.contains(draft), "{remote}");
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(theirs)).unwrap(),
+        "beta\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(draft)).unwrap(),
+        "half\n"
+    );
+}
+
+#[test]
 fn stop_syncs_once_inside_five_minutes() {
     let s = Sandbox::new();
     s.setup("alpha");
