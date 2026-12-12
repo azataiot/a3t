@@ -85,13 +85,13 @@ fn server() -> Result<Remote> {
     })
 }
 
-fn here(cwd: &Path) -> Option<String> {
+pub(crate) fn here(cwd: &Path) -> Option<String> {
     Project::find_optional(cwd).ok().flatten().map(|p| p.name)
 }
 
 // The project of a task: the one named, else the one the server knows it
 // by, so a task is reached by its number from anywhere.
-fn project_of(remote: &Remote, id: i64, named: Option<String>) -> Result<String> {
+pub(crate) fn project_of(remote: &Remote, id: i64, named: Option<String>) -> Result<String> {
     if let Some(project) = named {
         return Ok(project);
     }
