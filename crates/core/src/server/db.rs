@@ -4,9 +4,11 @@
 
 mod access;
 mod place;
+mod tasks;
 
 pub use access::{Grant, Level, Reach};
 pub use place::Place;
+pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 
 use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
@@ -16,7 +18,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -87,8 +89,40 @@ ALTER TABLE sessions ADD COLUMN head TEXT;
 ALTER TABLE sessions ADD COLUMN placed_at INTEGER;
 ";
 
+// Version 4: the tasks of each project, and the steps each one took.
+const TASKS: &str = "
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'done')),
+    created_by TEXT NOT NULL,
+    creator_id INTEGER NOT NULL REFERENCES people(id),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    holder TEXT,
+    holder_person_id INTEGER REFERENCES people(id),
+    holder_session TEXT REFERENCES sessions(id),
+    claimed_at INTEGER,
+    for_person_id INTEGER REFERENCES people(id),
+    note TEXT,
+    done_at INTEGER
+);
+CREATE TABLE task_steps (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES tasks(id),
+    at INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    note TEXT
+);
+CREATE INDEX tasks_project ON tasks(project, state);
+CREATE INDEX task_steps_task ON task_steps(task_id);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 3] = [SCHEMA, ACCESS, PLACE];
+const STEPS: [&str; 4] = [SCHEMA, ACCESS, PLACE, TASKS];
 
 pub struct Db {
     conn: Connection,

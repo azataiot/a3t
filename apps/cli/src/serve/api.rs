@@ -24,6 +24,7 @@ mod kit;
 mod mcp;
 mod memory;
 mod review;
+mod tasks;
 
 pub(super) const PREFIX: &str = "/api/v1";
 const SEARCH_LIMIT: usize = 50;
@@ -48,6 +49,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
     let router = kit::mount(router, &at);
+    let router = tasks::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
     review::mount(router, &at("/u/docs/{doc}"))

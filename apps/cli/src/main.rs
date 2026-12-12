@@ -7,6 +7,7 @@ mod secrets_cmd;
 mod serve;
 mod server_cmd;
 mod shell;
+mod tasks_cmd;
 mod view;
 mod worktree;
 
@@ -234,6 +235,11 @@ enum Command {
     },
     /// The agent sessions that work now, and where: their project, worktree and branch
     Sessions,
+    /// The tasks on the ag server: add, claim, hand off and finish them
+    Tasks {
+        #[command(subcommand)]
+        action: tasks_cmd::TasksAction,
+    },
     /// Use an ag server for docs, comments and review: set it, log in, check it
     Remote {
         #[command(subcommand)]
@@ -509,6 +515,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Sessions = cli.command {
         return Ok(remote_cmd::sessions()?.into());
     }
+    if let Command::Tasks { action } = cli.command {
+        return Ok(tasks_cmd::run(&std::env::current_dir()?, action)?.into());
+    }
     let cwd = std::env::current_dir()?;
     // With an ag server, the doc commands go to it, and need no store.
     let cli = match served(cli, &cwd)? {
@@ -643,7 +652,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Migrate { .. }
         | Command::Server { .. }
         | Command::Remote { .. }
-        | Command::Sessions => {
+        | Command::Sessions
+        | Command::Tasks { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,

@@ -12,6 +12,7 @@
 
 use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
+use super::tasks::{self, NewTask, TaskAction};
 use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
@@ -389,9 +390,19 @@ struct Args {
     wait: Option<u64>,
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    task: Option<i64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
 }
 
-fn need(value: Option<String>, name: &str) -> ag_core::Result<String> {
+fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
     value.ok_or_else(|| ag_core::Error::invalid(format!("this tool needs `{name}`")))
 }
 
@@ -529,6 +540,40 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 base: args.base,
             },
         )?),
+        "list_tasks" => to_value(tasks::list(
+            app,
+            &Viewer(Some(actor)),
+            project,
+            args.state.as_deref(),
+        )?),
+        "add_task" => to_value(tasks::add(
+            app,
+            &actor,
+            &need(args.project.clone(), "project")?,
+            &NewTask {
+                title: need(args.title, "title")?,
+                body: args.body.unwrap_or_default(),
+            },
+        )?),
+        "claim_task" | "release_task" | "hand_off_task" | "finish_task" => {
+            let action = match name {
+                "claim_task" => "claim",
+                "release_task" => "release",
+                "hand_off_task" => "hand",
+                _ => "done",
+            };
+            to_value(tasks::act(
+                app,
+                &actor,
+                &need(args.project.clone(), "project")?,
+                need(args.task, "task")?,
+                action,
+                &TaskAction {
+                    to: args.to,
+                    note: args.note,
+                },
+            )?)
+        }
         other => Err(ag_core::Error::invalid(format!("no tool {other}"))),
     }
 }
@@ -545,7 +590,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 13] = [
+const TOOLS: [Tool; 19] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -637,13 +682,66 @@ const TOOLS: [Tool; 13] = [
         r#"PROJECT, "path": {"type": "string", "description": "Such as codex/notes.md: parts of letters, digits, . _ and -, ending in .md."}, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["path", "text"],
     ),
+    (
+        "list_tasks",
+        "The tasks of a project, or of every project you read: who holds each, who it was handed to and its last note. Without `state`, the open and claimed ones.",
+        true,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["active", "open", "claimed", "done", "all"]}"#,
+        &[],
+    ),
+    (
+        "add_task",
+        "Add an open task to a project.",
+        false,
+        r#"TASK_PROJECT, "title": {"type": "string", "description": "One line."}, "body": {"type": "string", "description": "Markdown: what to do, and how to tell it is done."}"#,
+        &["project", "title"],
+    ),
+    (
+        "claim_task",
+        "Claim an open task, so the board shows you work on it. A task handed to someone else, or claimed by another session, is refused.",
+        false,
+        "TASK_PROJECT, TASK",
+        &["project", "task"],
+    ),
+    (
+        "release_task",
+        "Let go of a task you claimed, back to anyone, with a note on where it stands.",
+        false,
+        r#"TASK_PROJECT, TASK, NOTE"#,
+        &["project", "task"],
+    ),
+    (
+        "hand_off_task",
+        "Hand a task you hold to a person, who then claims it themselves or through an agent. Leave `to` out to hand it to anyone. The note says where it stands and what is left.",
+        false,
+        r#"TASK_PROJECT, TASK, "to": {"type": "string", "description": "The person's name on the server."}, NOTE"#,
+        &["project", "task"],
+    ),
+    (
+        "finish_task",
+        "Mark a task you hold done, with a note on what came of it.",
+        false,
+        r#"TASK_PROJECT, TASK, NOTE"#,
+        &["project", "task"],
+    ),
 ];
+
+const TASK_PROJECT: &str =
+    r#""project": {"type": "string", "description": "The project the task belongs to."}"#;
+const TASK: &str =
+    r#""task": {"type": "integer", "description": "The task's number, as list_tasks gives it."}"#;
+const NOTE: &str = r#""note": {"type": "string"}"#;
 
 fn tools() -> Vec<Value> {
     TOOLS
         .iter()
         .map(|(name, description, read_only, properties, required)| {
-            let properties = properties.replace("PROJECT", PROJECT).replace("DOC", DOC);
+            let properties = properties
+                .replace("TASK_PROJECT", TASK_PROJECT)
+                .replace("PROJECT", PROJECT)
+                .replace("DOC", DOC)
+                .replace("TASK", TASK)
+                .replace("NOTE", NOTE);
             let properties: Value =
                 serde_json::from_str(&format!("{{{properties}}}")).expect("tool schema");
             json!({
