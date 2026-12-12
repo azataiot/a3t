@@ -4,10 +4,15 @@
 
 mod access;
 mod place;
+mod runs;
 mod tasks;
 
 pub use access::{Grant, Level, Reach};
 pub use place::Place;
+pub use runs::{
+    BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
+    RunState, Runner, check_browser_endpoint,
+};
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 
 use super::actor::{self, Actor, AgentSeat};
@@ -18,7 +23,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -121,8 +126,52 @@ CREATE INDEX tasks_project ON tasks(project, state);
 CREATE INDEX task_steps_task ON task_steps(task_id);
 ";
 
+// Version 5: runners on people's machines, the runs they do with their
+// output, and the server's settings, such as the shared browser pool.
+const RUNS: &str = "
+CREATE TABLE runners (
+    id INTEGER PRIMARY KEY,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    name TEXT NOT NULL,
+    harnesses TEXT NOT NULL DEFAULT '',
+    projects TEXT NOT NULL DEFAULT '',
+    slots INTEGER NOT NULL DEFAULT 1,
+    started_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    UNIQUE (person_id, name)
+);
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    asked_by TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    task_id INTEGER REFERENCES tasks(id),
+    machine TEXT,
+    runner_id INTEGER REFERENCES runners(id),
+    session_id TEXT REFERENCES sessions(id),
+    branch TEXT,
+    worktree TEXT,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'stopped')),
+    exit_code INTEGER,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    ended_at INTEGER,
+    stop_requested_at INTEGER,
+    output BLOB NOT NULL DEFAULT x'',
+    output_total INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE INDEX runs_state ON runs(state, person_id);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 4] = [SCHEMA, ACCESS, PLACE, TASKS];
+const STEPS: [&str; 5] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS];
 
 pub struct Db {
     conn: Connection,

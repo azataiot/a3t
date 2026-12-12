@@ -51,11 +51,26 @@ pub enum ServerAction {
     },
     /// The agent sessions that have not ended
     Sessions,
+    /// The shared browser pool that runs use: its address, with no secret
+    Browser {
+        #[command(subcommand)]
+        action: BrowserAction,
+    },
     /// The newest writes, with who made each
     Log {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+pub enum BrowserAction {
+    /// Name the pool's CDP address, such as wss://browsers.example/chromium. Each runner adds its own token
+    Set { endpoint: String },
+    /// The pool's address, if one is set
+    Show,
+    /// Forget the pool: runs start with no shared browser
+    Unset,
 }
 
 #[derive(Subcommand)]
@@ -172,6 +187,28 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             lines
         }
         ServerAction::Fold => server.fold()?,
+        ServerAction::Browser { action } => {
+            let db = server.open()?;
+            match action {
+                BrowserAction::Set { endpoint } => {
+                    let endpoint = server::db::check_browser_endpoint(&endpoint)?;
+                    db.set_setting(server::db::BROWSER, Some(&endpoint))?;
+                    vec![format!(
+                        "runs use the browser pool at {endpoint}, with each runner's AG_BROWSER_TOKEN"
+                    )]
+                }
+                BrowserAction::Show => match db.setting(server::db::BROWSER)? {
+                    Some(endpoint) => vec![endpoint],
+                    None => {
+                        vec!["no browser pool: set one with `ag server browser set <url>`".into()]
+                    }
+                },
+                BrowserAction::Unset => {
+                    db.set_setting(server::db::BROWSER, None)?;
+                    vec!["runs start with no shared browser".into()]
+                }
+            }
+        }
         ServerAction::Person { action } => {
             let db = server.open()?;
             match action {

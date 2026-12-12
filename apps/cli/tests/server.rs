@@ -1825,3 +1825,110 @@ fn an_agent_hands_a_task_to_a_person() {
     let home = home.body_mut().read_to_string().unwrap();
     assert!(home.contains("href=\"/board\""), "{home}");
 }
+
+#[test]
+fn a_runner_takes_a_run_over_the_api() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    assert!(
+        !ag(&["browser", "set", "wss://pool.example/?token=x"])
+            .status
+            .success()
+    );
+    text(&ag(&["browser", "set", "wss://pool.example/chromium"]));
+    assert_eq!(
+        text(&ag(&["browser", "show"])).trim(),
+        "wss://pool.example/chromium"
+    );
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}/api/v1{path}", server.base);
+    let call = |method: &str, path: &str, token: &str, body: Option<&str>| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(url(path))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.unwrap_or("").to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap();
+        (status, text)
+    };
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+
+    let (status, _) = call(
+        "POST",
+        "/runners",
+        &ana,
+        Some(r#"{"name":"dev","harnesses":["claude"],"projects":["demo"]}"#),
+    );
+    assert_eq!(status, 200);
+    let (status, none) = call("POST", "/runners/dev/claim?wait=0", &ana, None);
+    assert_eq!((status, none.as_str()), (204, ""));
+
+    let (status, asked) = call(
+        "POST",
+        "/runs",
+        &ana,
+        Some(r#"{"project":"demo","prompt":"Fix the login"}"#),
+    );
+    assert_eq!(status, 201, "{asked}");
+    let id = json(&asked)["id"].as_i64().unwrap();
+    // Sam has no runner, and Ana's runner is not Sam's.
+    assert_eq!(call("POST", "/runners/dev/claim?wait=0", &sam, None).0, 404);
+
+    let (status, claimed) = call("POST", "/runners/dev/claim?wait=1", &ana, None);
+    assert_eq!(status, 200, "{claimed}");
+    let claimed = json(&claimed);
+    assert_eq!(claimed["browser"], "wss://pool.example/chromium");
+    let agent = claimed["token"].as_str().unwrap().to_string();
+    assert!(agent.starts_with("aga_"));
+    let (_, me) = call("GET", "/whoami", &agent, None);
+    assert_eq!(json(&me)["actor"], "claude, started by Ana, on dev");
+
+    let (status, pushed) = call(
+        "POST",
+        &format!("/runs/{id}/output"),
+        &ana,
+        Some("working\n"),
+    );
+    assert_eq!(
+        (status, json(&pushed)["stop"].as_bool()),
+        (200, Some(false))
+    );
+    assert_eq!(call("GET", &format!("/runs/{id}/log"), &sam, None).0, 403);
+    let (_, log) = call("GET", &format!("/runs/{id}/log?from=0"), &agent, None);
+    assert_eq!(json(&log)["text"], "working\n");
+    let (_, stopped) = call("POST", &format!("/runs/{id}/stop"), &agent, None);
+    assert_eq!(json(&stopped)["stop_requested"], true);
+    let (_, pushed) = call("POST", &format!("/runs/{id}/output"), &ana, Some(""));
+    assert_eq!(json(&pushed)["stop"], true);
+    let (status, ended) = call(
+        "POST",
+        &format!("/runs/{id}/end"),
+        &ana,
+        Some(r#"{"exit_code":143,"branch":"ag/run-1"}"#),
+    );
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(json(&ended)["state"], "stopped");
+    assert_eq!(call("GET", "/whoami", &agent, None).0, 401);
+    let (_, runs) = call("GET", "/runs?state=all", &sam, None);
+    assert_eq!(json(&runs)[0]["state"], "stopped");
+    let (_, runners) = call("GET", "/runners", &sam, None);
+    assert_eq!(json(&runners)[0]["name"], "dev");
+}
