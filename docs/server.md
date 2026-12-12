@@ -71,6 +71,22 @@ Rules and skills come from the server too. The session-start hook fetches the gl
 
 In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed. The session-start and stop hooks also tell the server where the session works: the project, the git worktree, its branch and its commit. `ag sessions` lists the sessions that work now, and where, leaving out the projects closed to you.
 
+## Tasks
+
+Each project has tasks that people and their agents claim, hand off and finish, so everyone sees who works on what.
+
+| Command | What it does |
+|---|---|
+| `ag tasks list [--state S] [--project P \| --everywhere]` | The tasks of this folder's project, or of every project you read. `--state` is `active` (open and claimed, the default), `open`, `claimed`, `done` or `all` |
+| `ag tasks add <title> [--body B] [--project P]` | Add an open task |
+| `ag tasks show <n>` | One task, with each step it took: who added, claimed, handed off or finished it, and their notes |
+| `ag tasks claim <n>` | Take an open task. A task claimed by someone else, or handed to someone else, is refused |
+| `ag tasks release <n> [--note N]` | Let go of a task you hold, back to anyone |
+| `ag tasks hand <n> [--to PERSON] [--note N]` | Hand a task to a person, who must be able to write in the project, or to anyone without `--to`. The task is open again, and only that person or their agents may claim it |
+| `ag tasks done <n> [--note N]`, `ag tasks reopen <n> [--note N]` | Finish a task you hold, or open a finished one again |
+
+A task is reached by its number from any folder. An agent holds only what its own session claimed. A person holds what they claimed and what their agents claimed, so they can take a task back from an agent that stopped.
+
 `ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
 
 ## The JSON API
@@ -91,6 +107,9 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /search?q=…` | Search, with matched words in `[` and `]` |
 | `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory notes: markdown under the scope's `memory/` folder |
 | `GET`, `PUT /{scope}/rules` | The rules: `u` is the global `AGENTS.md`, a project its own. Read gives `text` and `revision`; write takes `text` and `base` |
+| `GET /tasks?state=S`, `GET /p/<project>/tasks?state=S` | The tasks of every project the caller reads, or of one. `state` is `active` (the default), `open`, `claimed`, `done` or `all` |
+| `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`), and read one with its `steps` |
+| `POST /p/<project>/tasks/{n}/{claim, release, hand, done or reopen}` | Act on a task. `hand` takes `to`, a person, and each takes `note` |
 | `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 
 ## MCP
@@ -109,7 +128,7 @@ url = "https://ag.example/mcp?machine=laptop"
 bearer_token_env_var = "AG_TOKEN"
 ```
 
-When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory` and `write_memory`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
+When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory`, `write_memory`, `list_tasks`, `add_task`, `claim_task`, `release_task`, `hand_off_task` and `finish_task`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
 
 Most calls answer in one JSON message. A call that is still running after a second, such as `wait_for_review`, answers as an event stream when the client accepts `text/event-stream`, as Claude Code and Codex do: it sends a progress notification every few seconds to a client that passed a progress token, a keep-alive comment so a proxy does not close the quiet connection, and then the result. The server sends no messages of its own, so `GET /mcp` answers 405.
 

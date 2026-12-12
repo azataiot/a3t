@@ -9,7 +9,7 @@
 
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
-use crate::server::db::Place;
+use crate::server::db::{Place, Task, TaskStep};
 use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -521,6 +521,46 @@ impl Remote {
 
     // Starts this agent's session now, so the server lists it from the
     // start. Nothing to do outside an agent's session.
+    // The tasks of one project, or of every project this person reads.
+    pub fn tasks(&self, project: Option<&str>, state: &str) -> Result<Vec<Task>> {
+        let state = encode(state);
+        match project {
+            Some(project) => self.get(&format!(
+                "{}/tasks?state={state}",
+                scope_path(Some(project))?
+            )),
+            None => self.get(&format!("/tasks?state={state}")),
+        }
+    }
+
+    pub fn add_task(&self, project: &str, title: &str, body: &str) -> Result<Task> {
+        self.send(
+            "POST",
+            &format!("{}/tasks", scope_path(Some(project))?),
+            &serde_json::json!({"title": title, "body": body}),
+        )
+    }
+
+    pub fn task(&self, project: &str, id: i64) -> Result<TaskShown> {
+        self.get(&format!("{}/tasks/{id}", scope_path(Some(project))?))
+    }
+
+    // claim, release, hand, done or reopen.
+    pub fn task_action(
+        &self,
+        project: &str,
+        id: i64,
+        action: &str,
+        to: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Task> {
+        self.send(
+            "POST",
+            &format!("{}/tasks/{id}/{action}", scope_path(Some(project))?),
+            &serde_json::json!({"to": to, "note": note}),
+        )
+    }
+
     // The agent sessions that still work, and where.
     pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
         self.get("/sessions")
@@ -625,6 +665,14 @@ pub struct Hit {
     pub status: String,
     pub url: String,
     pub snippet: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaskShown {
+    #[serde(flatten)]
+    pub task: Task,
+    #[serde(default)]
+    pub steps: Vec<TaskStep>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

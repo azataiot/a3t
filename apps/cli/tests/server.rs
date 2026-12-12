@@ -1600,3 +1600,201 @@ fn docs_check_fold_and_memory_work_with_a_server() {
     let server = start(&sb, data);
     assert!(names(&server.base).contains("\"old\""));
 }
+
+#[test]
+fn an_agent_hands_a_task_to_a_person() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    token_of("Lee");
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/secret/docs")).unwrap();
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+
+    // Ana's agent works on dev; Sam works himself on lab.
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        if machine == "dev" {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (machine, token) in [("dev", &ana), ("lab", &sam)] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+
+    let added = text(&run(
+        "dev",
+        &[
+            "tasks",
+            "add",
+            "Fix the login",
+            "--project",
+            "demo",
+            "--body",
+            "It loops.",
+        ],
+        "",
+    ));
+    assert_eq!(added.trim(), "added task 1 to demo");
+    text(&run(
+        "dev",
+        &["tasks", "add", "Rotate the keys", "--project", "secret"],
+        "",
+    ));
+    let claimed = text(&run("dev", &["tasks", "claim", "1"], ""));
+    assert!(
+        claimed.contains("1\tclaimed\tdemo\tFix the login\tclaude, started by Ana, on dev"),
+        "{claimed}"
+    );
+    assert!(failed(run("lab", &["tasks", "claim", "1"], "")).contains("claimed by claude"));
+    // Sam never sees the closed project's task.
+    let seen = text(&run("lab", &["tasks", "list", "--everywhere"], ""));
+    assert!(!seen.contains("Rotate"), "{seen}");
+    assert!(failed(run("lab", &["tasks", "show", "2"], "")).contains("no task 2"));
+
+    let handed = text(&run(
+        "dev",
+        &[
+            "tasks",
+            "hand",
+            "1",
+            "--to",
+            "Sam",
+            "--note",
+            "needs a review",
+        ],
+        "",
+    ));
+    assert!(
+        handed.contains("open\tdemo\tFix the login\tfor Sam"),
+        "{handed}"
+    );
+    text(&run("lab", &["tasks", "claim", "1"], ""));
+    let finished = text(&run("lab", &["tasks", "done", "1", "--note", "merged"], ""));
+    assert!(
+        finished.contains("1\tdone\tdemo\tFix the login\tSam"),
+        "{finished}"
+    );
+    assert_eq!(
+        text(&run("lab", &["tasks", "list", "--project", "demo"], "")).trim(),
+        "no tasks"
+    );
+    let shown = text(&run("lab", &["tasks", "show", "1"], ""));
+    assert!(shown.contains("It loops."), "{shown}");
+    assert!(
+        shown.contains("claude, started by Ana, on dev hand: to Sam: needs a review"),
+        "{shown}"
+    );
+    assert!(shown.contains("Sam done: merged"), "{shown}");
+
+    // The API: the project's access holds for tasks too, and a hand-off
+    // names someone who may write there.
+    let http = client();
+    let call = |method: &str, token: &str, path: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap().status().as_u16()
+    };
+    let none = serde_json::json!({});
+    assert_eq!(call("GET", &sam, "/p/secret/tasks", none.clone()), 403);
+    assert_eq!(
+        call("POST", &sam, "/p/secret/tasks/2/claim", none.clone()),
+        403
+    );
+    assert_eq!(
+        call("POST", &sam, "/p/demo/tasks/2/claim", none.clone()),
+        404
+    );
+    assert_eq!(call("POST", &ana, "/p/demo/tasks/1/fly", none.clone()), 404);
+    assert_eq!(
+        call(
+            "POST",
+            &ana,
+            "/p/secret/tasks/2/hand",
+            serde_json::json!({"to": "Lee"})
+        ),
+        403
+    );
+    assert_eq!(
+        call(
+            "POST",
+            &ana,
+            "/p/demo/tasks",
+            serde_json::json!({"title": ""})
+        ),
+        400
+    );
+
+    // MCP: an agent lists and claims through the same tasks.
+    let mcp = |body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}/mcp?machine=dev", server.base))
+            .header("Authorization", format!("Bearer {ana}"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .body(body.to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        json(&mut response)
+    };
+    let tool = |name: &str, arguments: serde_json::Value| {
+        mcp(
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}),
+        )
+    };
+    let listed = tool("list_tasks", serde_json::json!({"state": "open"}));
+    let items = &listed["result"]["structuredContent"]["items"];
+    assert_eq!(items[0]["title"], "Rotate the keys", "{listed}");
+    let claimed = tool(
+        "claim_task",
+        serde_json::json!({"project": "secret", "task": 2}),
+    );
+    assert_eq!(
+        claimed["result"]["structuredContent"]["state"], "claimed",
+        "{claimed}"
+    );
+    let refused = tool("add_task", serde_json::json!({"project": "demo"}));
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+}
