@@ -9,7 +9,9 @@
 
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
-use crate::server::db::{Place, Task, TaskStep};
+use crate::server::db::{
+    Claimed, NewRun, NewRunner, Place, Run, RunEnd, RunLog, Runner, Task, TaskStep,
+};
 use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -458,6 +460,11 @@ impl Remote {
     // The token for this call: the agent session's, started when needed,
     // or the person's.
     fn token(&self) -> Result<String> {
+        // A run's harness gets its agent session's token itself, and uses it
+        // as it is.
+        if self.has_session_token() {
+            return Ok(self.person_token.clone());
+        }
         let Some((agent, harness)) = self.agent_session() else {
             return Ok(self.person_token.clone());
         };
@@ -475,6 +482,12 @@ impl Remote {
             .map_err(|e| Error::io(&self.dir.join(SESSIONS), e))?;
         crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true)?;
         Ok(started.token)
+    }
+
+    // The configured token is an agent session's, not a person's: a runner
+    // gave it to the harness of a run.
+    pub fn has_session_token(&self) -> bool {
+        crate::server::token::kind_of(&self.person_token) == Some(crate::server::token::Kind::Agent)
     }
 
     fn agent_session(&self) -> Option<(String, String)> {
@@ -569,7 +582,7 @@ impl Remote {
     // This shell's agent session says where it works. A shell with no agent
     // has no session to place, and says nothing.
     pub fn place(&self, place: &Place) -> Result<bool> {
-        if self.agent_session().is_none() {
+        if self.agent_session().is_none() && !self.has_session_token() {
             return Ok(false);
         }
         let _: SessionInfo = self.send("PUT", "/sessions/current", place)?;
@@ -577,6 +590,9 @@ impl Remote {
     }
 
     pub fn register_session(&self) -> Result<Option<String>> {
+        if self.has_session_token() {
+            return Ok(self.whoami()?.session);
+        }
         let Some((agent, harness)) = self.agent_session() else {
             return Ok(None);
         };
@@ -586,6 +602,97 @@ impl Remote {
         let cached: CachedSession =
             serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))?;
         Ok(Some(cached.session))
+    }
+
+    // The calls of a runner, which act as the person always, whatever agent
+    // the shell that started it belongs to.
+    fn as_person<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<Option<T>> {
+        if self.has_session_token() {
+            return Err(Error::permission(
+                "a runner works with a person's token, not an agent session's",
+            ));
+        }
+        let (status, text) = self.raw(method, path, &self.person_token, body)?;
+        match status {
+            204 => Ok(None),
+            200..=299 => serde_json::from_str(&text).map(Some).map_err(|e| {
+                Error::new(format!(
+                    "the ag server at {} sent an answer ag cannot read: {e}",
+                    self.url
+                ))
+            }),
+            _ => Err(answer_error(status, &text, &self.url)),
+        }
+    }
+
+    fn json(body: &impl Serialize) -> Result<Option<String>> {
+        serde_json::to_string(body)
+            .map(Some)
+            .map_err(|e| Error::new(e.to_string()))
+    }
+
+    pub fn register_runner(&self, runner: &NewRunner) -> Result<Runner> {
+        self.as_person("POST", "/runners", Self::json(runner)?)?
+            .ok_or_else(|| Error::new("the ag server sent no runner"))
+    }
+
+    // Waits up to `wait` seconds for a run this runner can do.
+    pub fn claim_run(&self, runner: &str, wait: u64) -> Result<Option<Claimed>> {
+        crate::server::actor::check_machine_name(runner)?;
+        self.as_person(
+            "POST",
+            &format!("/runners/{runner}/claim?wait={wait}"),
+            None,
+        )
+    }
+
+    // Sends more of a run's output; the answer says whether to stop it.
+    pub fn run_output(&self, id: i64, text: String) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Pushed {
+            stop: bool,
+        }
+        let pushed: Option<Pushed> =
+            self.as_person("POST", &format!("/runs/{id}/output"), Some(text))?;
+        Ok(pushed.is_some_and(|p| p.stop))
+    }
+
+    pub fn end_run(&self, id: i64, end: &RunEnd) -> Result<Run> {
+        self.as_person("POST", &format!("/runs/{id}/end"), Self::json(end)?)?
+            .ok_or_else(|| Error::new("the ag server sent no run"))
+    }
+
+    pub fn runners(&self) -> Result<Vec<Runner>> {
+        self.get("/runners")
+    }
+
+    pub fn start_run(&self, run: &NewRun) -> Result<Run> {
+        self.send("POST", "/runs", run)
+    }
+
+    pub fn runs(&self, project: Option<&str>, state: &str) -> Result<Vec<Run>> {
+        let mut path = format!("/runs?state={}", encode(state));
+        if let Some(project) = project {
+            path.push_str(&format!("&project={}", encode(project)));
+        }
+        self.get(&path)
+    }
+
+    pub fn run(&self, id: i64) -> Result<Run> {
+        self.get(&format!("/runs/{id}"))
+    }
+
+    pub fn run_log(&self, id: i64, from: i64) -> Result<RunLog> {
+        self.get(&format!("/runs/{id}/log?from={from}"))
+    }
+
+    pub fn stop_run(&self, id: i64) -> Result<Run> {
+        self.send("POST", &format!("/runs/{id}/stop"), &serde_json::json!({}))
     }
 }
 

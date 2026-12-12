@@ -3,6 +3,7 @@ mod assets;
 mod data_cmd;
 mod docs_cmd;
 mod remote_cmd;
+mod runner_cmd;
 mod secrets_cmd;
 mod serve;
 mod server_cmd;
@@ -239,6 +240,36 @@ enum Command {
     Tasks {
         #[command(subcommand)]
         action: tasks_cmd::TasksAction,
+    },
+    /// Ask one of your runners to start an agent on some work, such as a task
+    Run {
+        /// What the agent is to do; with --task, the task's text is the default
+        prompt: Vec<String>,
+        /// The task the run works on: its agent claims it
+        #[arg(long)]
+        task: Option<i64>,
+        /// The project (default: this folder's, or the task's)
+        #[arg(long)]
+        project: Option<String>,
+        /// The harness to start, such as claude or codex (default: claude)
+        #[arg(long)]
+        agent: Option<String>,
+        /// The runner's machine (default: any of your runners)
+        #[arg(long)]
+        on: Option<String>,
+        /// Print the run's output as it comes, until it ends
+        #[arg(long)]
+        follow: bool,
+    },
+    /// The runs on the ag server: list them, read one's output, stop one
+    Runs {
+        #[command(subcommand)]
+        action: Option<runner_cmd::RunsAction>,
+    },
+    /// This machine's runner, which starts agents for the runs asked of it
+    Runner {
+        #[command(subcommand)]
+        action: runner_cmd::RunnerAction,
     },
     /// Use an ag server for docs, comments and review: set it, log in, check it
     Remote {
@@ -520,6 +551,33 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Tasks { action } = cli.command {
         return Ok(tasks_cmd::run(&std::env::current_dir()?, action)?.into());
     }
+    if let Command::Run {
+        prompt,
+        task,
+        project,
+        agent,
+        on,
+        follow,
+    } = cli.command
+    {
+        return runner_cmd::ask(
+            &std::env::current_dir()?,
+            runner_cmd::Asked {
+                prompt,
+                task,
+                project,
+                harness: agent,
+                machine: on,
+                follow,
+            },
+        );
+    }
+    if let Command::Runs { action } = cli.command {
+        return runner_cmd::runs(&std::env::current_dir()?, action);
+    }
+    if let Command::Runner { action } = cli.command {
+        return Ok(runner_cmd::runner(&std::env::current_dir()?, action)?.into());
+    }
     let cwd = std::env::current_dir()?;
     // With an ag server, the doc commands go to it, and need no store.
     let cli = match served(cli, &cwd)? {
@@ -655,7 +713,10 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Server { .. }
         | Command::Remote { .. }
         | Command::Sessions
-        | Command::Tasks { .. } => {
+        | Command::Tasks { .. }
+        | Command::Run { .. }
+        | Command::Runs { .. }
+        | Command::Runner { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,

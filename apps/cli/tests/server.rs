@@ -1932,3 +1932,131 @@ fn a_runner_takes_a_run_over_the_api() {
     let (_, runners) = call("GET", "/runners", &sam, None);
     assert_eq!(json(&runners)[0]["name"], "dev");
 }
+
+#[test]
+fn a_runner_starts_an_agent_that_finishes_its_task() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let ana = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // A repo of the project on dev, and a stand-in for Claude Code that
+    // says what it got and finishes its task as the run's agent.
+    let repo = sb.root.join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("README.md"), "demo\n").unwrap();
+    sb.git(&repo, &["add", "README.md"]);
+    sb.git(&repo, &["commit", "--quiet", "-m", "first"]);
+    let bin = sb.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ag"), bin.join("ag")).unwrap();
+    std::fs::write(
+        bin.join("claude"),
+        "#!/bin/sh\n\
+         echo \"prompt: $2\"\n\
+         echo \"run $AG_RUN task $AG_TASK token ${AG_TOKEN%%_*}\"\n\
+         git rev-parse --abbrev-ref HEAD\n\
+         case \"$2\" in fail*) exit 3 ;; esac\n\
+         ag tasks done \"$AG_TASK\" --note fixed\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = common::path_with(&bin);
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args)
+            .env("PATH", &path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&run(&["remote", "login"], &format!("{ana}\n")));
+    let repo_flag = format!("demo={}", repo.display());
+    let runner = |extra: &[&str]| {
+        let mut args = vec![
+            "runner", "start", "--once", "--wait", "3", "--repo", &repo_flag,
+        ];
+        args.extend_from_slice(extra);
+        text(&run(&args, ""))
+    };
+    assert!(runner(&[]).contains("no run came"));
+
+    text(&run(
+        &["tasks", "add", "Fix the login", "--project", "demo"],
+        "",
+    ));
+    let asked = text(&run(&["run", "--task", "1"], ""));
+    assert_eq!(
+        asked.trim(),
+        "asked for run 1 in demo: claude on any runner of yours"
+    );
+    let queued = text(&run(&["runs"], ""));
+    assert!(
+        queued.contains("1\tqueued\tdemo\tclaude\tTask 1 in demo: Fix the login"),
+        "{queued}"
+    );
+
+    let done = runner(&[]);
+    assert!(
+        done.contains("runner dev of Ana runs claude for demo"),
+        "{done}"
+    );
+    assert!(done.contains("run 1 done"), "{done}");
+    let shown = text(&run(&["runs", "show", "1"], ""));
+    assert!(
+        shown.contains("run 1 done, exit 0, on the branch ag/run-1"),
+        "{shown}"
+    );
+    let log = text(&run(&["runs", "log", "1"], ""));
+    assert!(
+        log.contains("prompt: Task 1 in demo: Fix the login"),
+        "{log}"
+    );
+    assert!(log.contains("run 1 task 1 token aga"), "{log}");
+    assert!(log.contains("ag/run-1"), "{log}");
+    let task = text(&run(&["tasks", "show", "1"], ""));
+    assert!(
+        task.contains("claude, started by Ana, on dev done: fixed"),
+        "{task}"
+    );
+
+    // A harness that fails ends its run as failed; the branch stays.
+    text(&run(
+        &["run", "--project", "demo", "fail", "on", "purpose"],
+        "",
+    ));
+    let failed = runner(&[]);
+    assert!(failed.contains("run 2 failed"), "{failed}");
+    let all = text(&run(&["runs", "list", "--state", "all"], ""));
+    assert!(
+        all.contains("2\tfailed\tdemo\tclaude on dev\tfail on purpose"),
+        "{all}"
+    );
+    let branches = sb.git(&repo, &["branch", "--list", "ag/*"]);
+    assert!(branches.contains("ag/run-2"), "{branches}");
+}
