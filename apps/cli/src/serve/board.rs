@@ -192,18 +192,13 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
     let runners = runners
         .into_iter()
         .filter(|r| {
-            (r.projects.is_empty() && project.is_none())
-                || r.projects
-                    .iter()
-                    .any(|p| reach.can(p, Level::Read) && wanted(p))
+            r.projects
+                .iter()
+                .any(|p| reach.can(p, Level::Read) && wanted(p))
         })
         .map(|r| RunnerRow {
             harnesses: r.harnesses.join(", "),
-            projects: if r.projects.is_empty() {
-                "any project".to_string()
-            } else {
-                r.projects.join(", ")
-            },
+            projects: r.projects.join(", "),
             seen: view::ago(now, r.last_seen_at),
             name: r.name,
             person: r.person,
