@@ -24,6 +24,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server person add`, `list`, `remove` | The people of this server. Removing a person stops all their tokens and agent sessions |
 | `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
 | `ag server access grant`, `revoke`, `list` | Who may read or write each project. See [Who reaches a project](#who-reaches-a-project) |
+| `ag server fold` | Make each flat doc an import brought in a folder, as `ag docs fold` does in a store, with the moves in the history. It runs only while the server is stopped |
 | `ag server sessions` | The agent sessions that have not ended |
 | `ag server log` | The newest writes, with who made each |
 
@@ -63,6 +64,8 @@ From then on these commands go to the server instead of the store:
 | `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
 | `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
 | `ag search <words>` | Search every doc on the server |
+| `ag docs check <doc>` | Check the doc's typed questions. `ag docs fold` points to `ag server fold`, which runs where the server does |
+| `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text. `ag memory show` reads agent folders in a store, so it points to these |
 
 In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed.
 

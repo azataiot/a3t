@@ -64,6 +64,14 @@ pub enum MemoryAction {
         #[arg(long)]
         machine: Option<String>,
     },
+    /// Print one memory note, such as `decisions.md`, of this project or your own
+    Read {
+        path: String,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Copy a machine's notes from the store into an empty agent folder
     Restore {
         agent: String,
@@ -237,6 +245,19 @@ pub fn memory(home: &Home, cwd: &Path, action: MemoryAction) -> Result<Vec<Strin
             };
             let text = memory::show(home, agent, project.as_deref(), machine.as_deref())?;
             std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes())?;
+            Ok(vec![])
+        }
+        MemoryAction::Read {
+            path,
+            user,
+            project,
+        } => {
+            let project = crate::docs_cmd::doc_project(cwd, user, project.as_deref())?;
+            let scope = project
+                .as_deref()
+                .map_or(ag_core::docs::Scope::User, ag_core::docs::Scope::Project);
+            let note = ag_core::notes::read(home, scope, &path)?;
+            std::io::Write::write_all(&mut std::io::stdout(), note.text.as_bytes())?;
             Ok(vec![])
         }
         MemoryAction::Restore { agent, machine } => Ok(vec![memory::restore(

@@ -407,8 +407,9 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         Command::Review { .. }
             | Command::Comments { .. }
             | Command::Search { .. }
-            | Command::Docs {
-                action: docs_cmd::DocsAction::Get { .. } | docs_cmd::DocsAction::Put { .. }
+            | Command::Docs { .. }
+            | Command::Memory {
+                action: MemoryAction::List | MemoryAction::Read { .. } | MemoryAction::Show { .. }
             }
     );
     if !serves {
@@ -451,6 +452,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             all,
         } => remote_cmd::search(&remote, words, limit, kind, disposition, all)?,
         Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
+        Command::Memory { action } => remote_cmd::memory(&remote, cwd, action)?,
         _ => unreachable!("only the served commands reach here"),
     };
     Ok(Ok(lines))

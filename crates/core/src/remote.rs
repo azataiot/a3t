@@ -225,6 +225,15 @@ impl Remote {
         self.get(&doc_path(project, doc)?)
     }
 
+    // Agents' memory notes, of a project or of the person's own.
+    pub fn notes(&self, project: Option<&str>) -> Result<crate::notes::Notes> {
+        self.get(&notes_path(project, None)?)
+    }
+
+    pub fn note(&self, project: Option<&str>, path: &str) -> Result<crate::notes::Note> {
+        self.get(&notes_path(project, Some(path))?)
+    }
+
     pub fn put_doc(
         &self,
         project: Option<&str>,
@@ -493,6 +502,24 @@ fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
             format!("/p/{project}/docs/{doc}")
         }
         None => format!("/u/docs/{doc}"),
+    })
+}
+
+// A note's parts are plain names, so its path needs no escaping.
+fn notes_path(project: Option<&str>, path: Option<&str>) -> Result<String> {
+    let scope = match project {
+        Some(project) => {
+            crate::docs::check_part(project)?;
+            format!("/p/{project}/memory")
+        }
+        None => "/u/memory".to_string(),
+    };
+    Ok(match path {
+        Some(path) => {
+            crate::notes::note_path(path)?;
+            format!("{scope}/{path}")
+        }
+        None => scope,
     })
 }
 
