@@ -188,6 +188,16 @@ impl App {
         }
     }
 
+    // The projects this request may see. A store's own web view has no
+    // people and sees every project.
+    fn reach(&self, viewer: &Viewer) -> ag_core::Result<ag_core::server::db::Reach> {
+        match (&self.server, &viewer.0) {
+            (Some(mode), Some(actor)) => mode.reach(actor),
+            (Some(_), None) => Err(ag_core::Error::permission("this request needs a token")),
+            (None, _) => Ok(ag_core::server::db::Reach::everything()),
+        }
+    }
+
     fn fail(&self, status: StatusCode, message: &str) -> Response {
         fail(status, &shown(&self.home, message))
     }

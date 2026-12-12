@@ -9,6 +9,7 @@
 
 use super::access::{bearer_token, cookies_named, login_link_named, secure_request, see_other};
 use super::fail;
+use ag_core::server::db::{Level, Reach};
 use ag_core::server::{Actor, Db, Server, db::WEB_TTL, history};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -47,6 +48,12 @@ impl ServerMode {
             server,
             db: Mutex::new(db),
         })
+    }
+
+    // What an actor reaches. A database that cannot answer reaches nothing.
+    pub(super) fn reach(&self, actor: &Actor) -> ag_core::Result<Reach> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.reach(actor)
     }
 
     fn authenticate(&self, token: &str) -> Option<Actor> {
@@ -156,6 +163,71 @@ pub(super) async fn require(
     let Some(actor) = actor else {
         return refused();
     };
+    // A page or an API route of one project needs access to it: reading
+    // for a look, writing for anything else.
+    if let Some(project) = project_of(req.uri().path()) {
+        let need = if matches!(*req.method(), Method::GET | Method::HEAD) {
+            Level::Read
+        } else {
+            Level::Write
+        };
+        let (work, who, name) = (mode.clone(), actor.clone(), project.clone());
+        let allowed = tokio::task::spawn_blocking(move || {
+            work.reach(&who).map(|reach| reach.can(&name, need))
+        })
+        .await;
+        match allowed {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                let what = match need {
+                    Level::Read => "read",
+                    Level::Write => "write in",
+                };
+                return fail(
+                    StatusCode::FORBIDDEN,
+                    &format!("{} may not {what} the project {project}", actor.person),
+                );
+            }
+            _ => {
+                return fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "cannot check who may reach this project",
+                );
+            }
+        }
+    }
     req.extensions_mut().insert(Viewer(Some(actor)));
     next.run(req).await
+}
+
+// The project a path belongs to: `/p/<project>/…` for a page, and
+// `/api/v1/p/<project>/…` for the API, with the name decoded as the
+// router decodes it.
+fn project_of(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(super::api::PREFIX).unwrap_or(path);
+    let rest = rest.strip_prefix("/p/")?;
+    let raw = rest.split('/').next().unwrap_or_default();
+    let name = percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .into_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_of;
+
+    #[test]
+    fn a_path_names_its_project() {
+        assert_eq!(project_of("/p/myapp").as_deref(), Some("myapp"));
+        assert_eq!(project_of("/p/myapp/docs/plan").as_deref(), Some("myapp"));
+        assert_eq!(
+            project_of("/api/v1/p/my%61pp/docs/plan").as_deref(),
+            Some("myapp")
+        );
+        assert_eq!(project_of("/u/docs/plan"), None);
+        assert_eq!(project_of("/api/v1/search"), None);
+        assert_eq!(project_of("/p/"), None);
+        assert_eq!(project_of("/pages/x"), None);
+    }
 }

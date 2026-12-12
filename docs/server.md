@@ -23,6 +23,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 |---|---|
 | `ag server person add`, `list`, `remove` | The people of this server. Removing a person stops all their tokens and agent sessions |
 | `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
+| `ag server access grant`, `revoke`, `list` | Who may read or write each project. See [Who reaches a project](#who-reaches-a-project) |
 | `ag server sessions` | The agent sessions that have not ended |
 | `ag server log` | The newest writes, with who made each |
 
@@ -31,6 +32,19 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 - **A person's token** (`agp_…`) belongs to one person. Give each person their own, and one per machine if you like: `ag server token add Ana --label laptop`.
 - **An agent session's token** (`aga_…`) is made from a person's token when an agent session starts. It lives 24 hours by default, at most 7 days, and stops when the person is removed. Writes made with it record the agent, the machine and the person.
 - **The browser's sign-in** comes from opening any page once with `?ag_token=<your token>` added. The server sets a cookie for 30 days. The cookie can read and comment in the web view, but the API and MCP take a token from the `Authorization` header only, so a page on another site cannot write through your browser.
+
+## Who reaches a project
+
+A project that names no one is open to every person of the server. Once a project names someone, only the people it names reach it:
+
+```bash
+ag server access grant Sam team           # Sam may read and write in team, and team is closed to the others
+ag server access grant Lee team --read    # Lee may read team, and comment nowhere in it
+ag server access list team
+ag server access revoke Sam team          # when no one is left, team is open to everyone again
+```
+
+An agent session reaches what the person who started it reaches. A closed project is left out of the project list, search, the web view's inbox and MCP's `list_projects` for those it does not name, and its pages and API routes answer 403. Reading a page, a doc or a comment needs read access; writing a doc, a comment, a reply or memory needs write access. A person's own docs (`/u/…`) are not part of any project. Removing a person keeps their grants, shown as `removed` in `ag server access list`, so removing the last person a project names keeps it closed until their grant is revoked.
 
 ## Point a machine at the server
 
@@ -56,7 +70,7 @@ In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as
 
 ## The JSON API
 
-Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scope}` is `p/<project>` or `u` for a person's own docs. Errors come as `{"error": "…"}` with 400, 401, 403, 404 or 409.
+Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scope}` is `p/<project>` or `u` for a person's own docs. Errors come as `{"error": "…"}` with 400, 401, 403, 404 or 409. A project the token's person may not reach answers 403.
 
 | Route | What it does |
 |---|---|

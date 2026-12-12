@@ -2,6 +2,10 @@
 // log of every write. Documents, comments and memory stay as files in the
 // store folders beside it; this file holds only who did what.
 
+mod access;
+
+pub use access::{Grant, Level, Reach};
+
 use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
 use crate::{Error, Result};
@@ -10,7 +14,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -59,6 +63,21 @@ CREATE TABLE events (
 CREATE INDEX sessions_person ON sessions(person_id);
 CREATE INDEX events_at ON events(at);
 ";
+
+// Version 2: who may read or write a project. A project with no row here is
+// open to every person of the server.
+const ACCESS: &str = "
+CREATE TABLE access (
+    project TEXT NOT NULL,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    level TEXT NOT NULL CHECK (level IN ('read', 'write')),
+    granted_at INTEGER NOT NULL,
+    PRIMARY KEY (project, person_id)
+);
+";
+
+// Each step takes the database from the version before it to its own.
+const STEPS: [&str; 2] = [SCHEMA, ACCESS];
 
 pub struct Db {
     conn: Connection,
@@ -142,7 +161,7 @@ impl Db {
     }
 
     #[cfg(test)]
-    fn in_memory() -> Db {
+    pub(crate) fn in_memory() -> Db {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         let db = Db { conn };
@@ -155,19 +174,18 @@ impl Db {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(sql)?;
-        match version {
-            0 => {
-                self.conn.execute_batch(SCHEMA).map_err(sql)?;
-                self.conn
-                    .pragma_update(None, "user_version", VERSION)
-                    .map_err(sql)?;
-                Ok(())
-            }
-            VERSION => Ok(()),
-            newer => Err(Error::new(format!(
-                "the server database is at version {newer}, newer than this ag knows ({VERSION}): update ag"
-            ))),
+        if version > VERSION {
+            return Err(Error::new(format!(
+                "the server database is at version {version}, newer than this ag knows ({VERSION}): update ag"
+            )));
         }
+        for (step, at) in STEPS.iter().zip(1..).skip(version.max(0) as usize) {
+            let tx = self.conn.unchecked_transaction().map_err(sql)?;
+            tx.execute_batch(step).map_err(sql)?;
+            tx.pragma_update(None, "user_version", at).map_err(sql)?;
+            tx.commit().map_err(sql)?;
+        }
+        Ok(())
     }
 
     pub fn add_person(&self, name: &str) -> Result<Person> {
@@ -773,6 +791,26 @@ mod tests {
             )
             .unwrap();
         assert!(db.authenticate(&agent).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_version_one_database_gains_the_later_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        db.add_person("Ana").unwrap();
+        db.grant("Ana", "myapp", Level::Read).unwrap();
+        let version: i64 = db
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        assert_eq!(STEPS.len() as i64, VERSION);
     }
 
     #[test]

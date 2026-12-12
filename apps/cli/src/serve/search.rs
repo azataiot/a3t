@@ -1,4 +1,4 @@
-use super::{Shared, home_crumb, render, shown};
+use super::{Shared, Viewer, home_crumb, render, shown};
 use crate::view::{self, Crumb, Layout};
 use ag_core::search;
 use askama::Template;
@@ -18,16 +18,19 @@ pub(super) struct SearchQuery {
 
 // The index is SQLite and may wait on another writer, so it runs off the
 // async workers.
-async fn find(app: &Arc<super::App>, text: &str) -> ag_core::Result<Vec<search::Hit>> {
+async fn find(
+    app: &Arc<super::App>,
+    viewer: Viewer,
+    text: &str,
+) -> ag_core::Result<Vec<search::Hit>> {
     let app = app.clone();
     let text = text.to_string();
     tokio::task::spawn_blocking(move || {
-        search::search(
-            &app.home,
-            &text,
-            SEARCH_LIMIT,
-            &search::Filter::everything(),
-        )
+        let filter = search::Filter {
+            hidden: app.reach(&viewer)?.hidden(),
+            ..search::Filter::everything()
+        };
+        search::search(&app.home, &text, SEARCH_LIMIT, &filter)
     })
     .await
     .map_err(|e| ag_core::Error::new(e.to_string()))?
@@ -50,9 +53,13 @@ struct SearchPage {
     hits: Vec<SearchRow>,
 }
 
-pub(super) async fn search_page(State(app): Shared, Query(query): Query<SearchQuery>) -> Response {
+pub(super) async fn search_page(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(query): Query<SearchQuery>,
+) -> Response {
     let q = query.q.trim().to_string();
-    let hits = match find(&app, &q).await {
+    let hits = match find(&app, viewer, &q).await {
         Ok(hits) => hits,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
@@ -99,9 +106,10 @@ struct Results {
 
 pub(super) async fn search_results(
     State(app): Shared,
+    viewer: Viewer,
     Query(query): Query<SearchQuery>,
 ) -> Response {
-    let hits = match find(&app, &query.q).await {
+    let hits = match find(&app, viewer, &query.q).await {
         Ok(hits) => hits,
         Err(e) => {
             let message = shown(&app.home, &e.to_string());

@@ -1,7 +1,7 @@
 use crate::docs::{self, Doc, Scope};
 use crate::{Error, Home, Result};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 // The index is derived from the doc files and never enters git, so a schema
@@ -46,6 +46,9 @@ pub struct Filter {
     pub kind: Option<String>,
     pub disposition: Option<String>,
     pub all: bool,
+    /// Projects whose docs a search leaves out: an ag server's projects
+    /// that the person searching may not read.
+    pub hidden: HashSet<String>,
 }
 
 impl Filter {
@@ -60,7 +63,12 @@ impl Filter {
         let same = |want: &Option<String>, value: &str| {
             want.as_deref().is_none_or(|w| docs::same_value(w, value))
         };
-        same(&self.kind, &hit.kind)
+        let shown = hit
+            .project
+            .as_deref()
+            .is_none_or(|p| !self.hidden.contains(p));
+        shown
+            && same(&self.kind, &hit.kind)
             && same(&self.disposition, &hit.disposition)
             && (self.all
                 || self.disposition.is_some()
