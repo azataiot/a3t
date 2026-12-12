@@ -33,6 +33,7 @@
 | `ag key init`, `recovery`, `approve` | The keys of this machine |
 | `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
 | `ag serve` | Serve the store as web pages |
+| `ag sessions` | The agent sessions that work now on the ag server, with each one's project, branch and worktree. See [The ag server](server.md) |
 | `ag server init`, `start`, `import`, `person`, `token`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
 | `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |

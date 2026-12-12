@@ -131,6 +131,54 @@ pub fn register(remote: &Remote) -> Vec<String> {
     }
 }
 
+// The hooks say where the session works when it starts and each time the
+// agent stops, so the server knows the branch it is on now.
+pub fn place(remote: &Remote, dir: &Path) -> Vec<String> {
+    match remote.place(&ag_core::remote::place_of(dir)) {
+        Ok(_) => Vec::new(),
+        Err(e) => vec![format!(
+            "ag: cannot tell {} where this session works: {e}",
+            remote.url
+        )],
+    }
+}
+
+// `ag sessions`: who works now, and where. Only a server knows.
+pub fn sessions() -> Result<Vec<String>> {
+    let Some(remote) = Remote::configured()? else {
+        return Err(Error::invalid(
+            "only an ag server knows the agent sessions: set one with `ag remote set <url>`",
+        ));
+    };
+    let sessions = remote.sessions()?;
+    if sessions.is_empty() {
+        return Ok(vec!["no agent sessions".to_string()]);
+    }
+    Ok(sessions.iter().map(session_line).collect())
+}
+
+pub(crate) fn session_line(s: &ag_core::remote::SessionInfo) -> String {
+    let dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
+    let branch = match (&s.branch, &s.head) {
+        (Some(branch), Some(head)) => format!("{branch}@{}", short(head)),
+        (None, Some(head)) => short(head).to_string(),
+        (Some(branch), None) => branch.clone(),
+        (None, None) => "-".to_string(),
+    };
+    format!(
+        "{}\t{}\t{}\t{}\tseen {}",
+        s.actor,
+        dash(&s.project),
+        branch,
+        dash(&s.worktree),
+        ag_core::server::utc(s.last_seen_at)
+    )
+}
+
+fn short(head: &str) -> &str {
+    head.get(..7).unwrap_or(head)
+}
+
 pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>> {
     let project = doc_project(cwd, req.user, req.project.as_deref())?;
     let flag = flag(req.user, req.project.as_deref());

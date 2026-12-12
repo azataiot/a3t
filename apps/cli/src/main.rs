@@ -232,6 +232,8 @@ enum Command {
         #[arg(long)]
         token: Option<String>,
     },
+    /// The agent sessions that work now, and where: their project, worktree and branch
+    Sessions,
     /// Use an ag server for docs, comments and review: set it, log in, check it
     Remote {
         #[command(subcommand)]
@@ -504,6 +506,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Remote { action } = cli.command {
         return Ok(remote_cmd::run(action)?.into());
     }
+    if let Command::Sessions = cli.command {
+        return Ok(remote_cmd::sessions()?.into());
+    }
     let cwd = std::env::current_dir()?;
     // With an ag server, the doc commands go to it, and need no store.
     let cli = match served(cli, &cwd)? {
@@ -637,7 +642,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Shell { .. }
         | Command::Migrate { .. }
         | Command::Server { .. }
-        | Command::Remote { .. } => {
+        | Command::Remote { .. }
+        | Command::Sessions => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,

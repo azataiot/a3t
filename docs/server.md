@@ -24,7 +24,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server person add`, `list`, `remove` | The people of this server. Removing a person stops all their tokens and agent sessions |
 | `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
 | `ag server access grant`, `revoke`, `list` | Who may read or write each project. See [Who reaches a project](#who-reaches-a-project) |
-| `ag server sessions` | The agent sessions that have not ended |
+| `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
 | `ag server log` | The newest writes, with who made each |
 
 ## Tokens
@@ -66,7 +66,7 @@ From then on these commands go to the server instead of the store:
 
 Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
 
-In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed.
+In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed. The session-start and stop hooks also tell the server where the session works: the project, the git worktree, its branch and its commit. `ag sessions` lists the sessions that work now, and where, leaving out the projects closed to you.
 
 `ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
 
@@ -78,6 +78,8 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 |---|---|
 | `GET /whoami` | Who the token acts as |
 | `POST /sessions`, `DELETE /sessions/{id or current}` | Start an agent session with a person's token, and end one |
+| `GET /sessions` | The agent sessions that work now, with where each one works, leaving out the projects closed to the caller |
+| `PUT /sessions/{id or current}` | With the session's own token, say where it works: `project`, `worktree`, `branch` and `head` (a commit), each optional |
 | `GET /projects` | The projects |
 | `GET /{scope}/docs` | The docs, with titles, kinds and statuses |
 | `GET`, `PUT /{scope}/docs/{doc}` | Read a doc with its revision, or write its whole text. `base` is the revision you read, or `new` |
