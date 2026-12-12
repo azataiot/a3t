@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="head">
+<h1>Board</h1>
+<p class="sub">{% if working.len() == 1 %}1 agent session works{% else %}{{ working.len() }} agent sessions work{% endif %} now. {% if claimed.len() == 1 %}1 task is claimed{% else %}{{ claimed.len() }} tasks are claimed{% endif %} and {{ open.len() }} {% if open.len() == 1 %}waits{% else %}wait{% endif %} for someone{% if let Some(p) = project %} in {{ p }}{% endif %}.</p>
+</div>
+
+<section aria-labelledby="working">
+<div class="sec"><h2 id="working">Working now</h2>{% if !working.is_empty() %}<span class="count">{{ working.len() }}</span>{% endif %}</div>
+{% if working.is_empty() %}
+<p class="calm">No agent session works now. Sessions show here once their hooks start them.</p>
+{% else %}
+<ul class="list">
+{%- for s in working %}
+<li><div class="row" data-ui-key="board-session" data-ui-item="{{ s.id }}">
+<span class="row-main">
+<span class="row-title" dir="auto">{{ s.actor }}</span>
+<span class="row-meta">{% if let Some(p) = s.project %}<a href="/p/{{ p }}">{{ p }}</a>{% else %}<span>no project</span>{% endif %}{% if let Some(b) = s.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = s.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}<span class="dot-sep" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span></span>
+{%- if !s.tasks.is_empty() %}
+<span class="snippet" dir="auto">{% for t in s.tasks %}{% if !loop.first %} · {% endif %}#{{ t.id }} {{ t.title }}{% endfor %}</span>
+{%- endif %}
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="claimed">
+<div class="sec"><h2 id="claimed">Claimed</h2>{% if !claimed.is_empty() %}<span class="count">{{ claimed.len() }}</span>{% endif %}</div>
+{% if claimed.is_empty() %}
+<p class="calm">No one holds a task now.</p>
+{% else %}
+<ul class="list">{% for t in claimed %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="open">
+<div class="sec"><h2 id="open">Open</h2>{% if !open.is_empty() %}<span class="count">{{ open.len() }}</span>{% endif %}</div>
+{% if open.is_empty() %}
+<p class="calm">No task waits for someone. Add one with <code>ag tasks add</code>.</p>
+{% else %}
+<ul class="list">{% for t in open %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+{% if !done.is_empty() %}
+<section aria-labelledby="done">
+<div class="sec"><h2 id="done">Done lately</h2></div>
+<ul class="list">{% for t in done %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}
+
+{% macro task_row(t) %}
+<li><div class="row" data-ui-key="board-task" data-ui-item="{{ t.id }}">
+<span class="row-main">
+<span class="row-title" dir="auto">#{{ t.id }} {{ t.title }}</span>
+<span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a><span class="dot-sep" dir="auto">{{ t.who }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+{%- if let Some(note) = t.note %}
+<span class="snippet" dir="auto">{{ note }}</span>
+{%- endif %}
+</span>
+</div></li>
+{% endmacro %}

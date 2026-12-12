@@ -133,6 +133,8 @@ struct ProjectCard {
 #[template(path = "index.html")]
 struct IndexPage {
     layout: Layout,
+    // An ag server has a board of who works on what.
+    board: bool,
     needs: Vec<Row>,
     needs_filters: bool,
     recent: Vec<Row>,
@@ -212,6 +214,7 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
         .collect();
     render(IndexPage {
         layout: Layout::new("Inbox", vec![Crumb::here("a3t")]).with_badge(needs.len()),
+        board: app.server.is_some(),
         needs,
         needs_filters,
         recent,

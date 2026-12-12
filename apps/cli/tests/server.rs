@@ -1797,4 +1797,31 @@ fn an_agent_hands_a_task_to_a_person() {
     );
     let refused = tool("add_task", serde_json::json!({"project": "demo"}));
     assert_eq!(refused["result"]["isError"], true, "{refused}");
+
+    // The board shows who works on what, in the projects each person reads.
+    let board = |token: &str, query: &str| {
+        let mut response = http
+            .get(&format!("{}/board{query}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.body_mut().read_to_string().unwrap())
+    };
+    let (status, page) = board(&ana, "");
+    assert_eq!(status, 200);
+    assert!(page.contains("#2 Rotate the keys"), "{page}");
+    assert!(page.contains("#1 Fix the login"), "{page}");
+    assert!(page.contains("Working now"), "{page}");
+    let (_, page) = board(&sam, "");
+    assert!(!page.contains("Rotate"), "{page}");
+    assert!(page.contains("merged"), "{page}");
+    assert_eq!(board(&sam, "?project=secret").0, 403);
+    let mut home = http
+        .get(&format!("{}/", server.base))
+        .header("Authorization", format!("Bearer {ana}"))
+        .call()
+        .unwrap();
+    let home = home.body_mut().read_to_string().unwrap();
+    assert!(home.contains("href=\"/board\""), "{home}");
 }
