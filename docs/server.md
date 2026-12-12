@@ -130,6 +130,8 @@ bearer_token_env_var = "AG_TOKEN"
 
 When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory`, `write_memory`, `list_tasks`, `add_task`, `claim_task`, `release_task`, `hand_off_task` and `finish_task`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
 
+Most calls answer in one JSON message. A call that is still running after a second, such as `wait_for_review`, answers as an event stream when the client accepts `text/event-stream`, as Claude Code and Codex do: it sends a progress notification every few seconds to a client that passed a progress token, a keep-alive comment so a proxy does not close the quiet connection, and then the result. The server sends no messages of its own, so `GET /mcp` answers 405.
+
 ## Two machines, one doc
 
 With the server set on both machines, Codex on the laptop writes a plan and Claude Code on the dev box reads it, with no sync:
