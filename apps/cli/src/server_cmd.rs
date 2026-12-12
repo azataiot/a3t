@@ -315,7 +315,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 sessions
                     .into_iter()
                     .map(|s| {
-                        format!(
+                        let mut line = format!(
                             "{}\t{}, started by {}, on {}\tsince {}\tseen {}",
                             s.id,
                             s.agent,
@@ -323,7 +323,12 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                             s.machine,
                             server::utc(s.started_at),
                             server::utc(s.last_seen_at)
-                        )
+                        );
+                        for part in [&s.project, &s.branch, &s.worktree].into_iter().flatten() {
+                            line.push('\t');
+                            line.push_str(part);
+                        }
+                        line
                     })
                     .collect()
             }

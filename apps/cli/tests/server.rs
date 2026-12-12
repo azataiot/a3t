@@ -1290,6 +1290,108 @@ fn a_project_that_names_people_is_closed_to_the_others() {
 }
 
 #[test]
+fn an_agent_session_says_where_it_works() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo")).unwrap();
+    std::fs::write(data_dir.join("projects/demo/AGENTS.md"), "Be brief.\n").unwrap();
+    let server = start(&sb, data);
+
+    let run = |args: &[&str], input: &str, cwd: &std::path::Path| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", cwd, args)
+            .env("CLAUDE_CODE_SESSION_ID", "c-1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let refused = run(&["sessions"], "", &sb.root);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("ag remote set"),
+        "{refused:?}"
+    );
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+        &sb.root,
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n"), &sb.root));
+    std::fs::create_dir_all(sb.root.join("home/.claude")).unwrap();
+    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
+    sb.git(&repo, &["add", "-A"]);
+    sb.git(&repo, &["commit", "--quiet", "-m", "start"]);
+    sb.git(&repo, &["checkout", "--quiet", "-b", "parser"]);
+
+    let hook = run(&["hook", "session-start"], "", &repo);
+    assert!(hook.status.success());
+    let said = String::from_utf8_lossy(&hook.stdout).to_string();
+    assert!(!said.contains("cannot"), "{said}");
+    let listed = text(&run(&["sessions"], "", &repo));
+    let worktree = std::fs::canonicalize(&repo).unwrap();
+    assert!(
+        listed.contains("claude, started by Ana, on dev"),
+        "{listed}"
+    );
+    assert!(listed.contains("\tdemo\tparser@"), "{listed}");
+    assert!(listed.contains(&worktree.display().to_string()), "{listed}");
+
+    // Each stop says where the agent is now.
+    sb.git(&repo, &["checkout", "--quiet", "-b", "lexer"]);
+    assert!(run(&["hook", "stop"], "", &repo).status.success());
+    let listed = text(&run(&["sessions"], "", &repo));
+    assert!(listed.contains("\tdemo\tlexer@"), "{listed}");
+    let host = text(&ag(&["sessions"]));
+    assert!(host.contains("\tdemo\tlexer\t"), "{host}");
+
+    // The API: a person's own token places nothing, and no session places
+    // another.
+    let http = client();
+    let put = |path: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method("PUT")
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap().status().as_u16()
+    };
+    let place = serde_json::json!({"branch": "main"});
+    assert_eq!(put("/sessions/current", place.clone()), 400);
+    assert_eq!(put("/sessions/ses_other", place), 403);
+    let bad = serde_json::json!({"head": "not a commit"});
+    assert_eq!(put("/sessions/current", bad), 400);
+    let mut found = http
+        .get(&format!("{}/api/v1/sessions", server.base))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    let found = json(&mut found);
+    assert_eq!(found[0]["branch"], "lexer");
+    assert_eq!(found[0]["project"], "demo");
+}
+
+#[test]
 fn a_long_tool_call_streams_its_progress_over_mcp() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

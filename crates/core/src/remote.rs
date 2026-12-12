@@ -9,6 +9,7 @@
 
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
+use crate::server::db::Place;
 use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -520,6 +521,21 @@ impl Remote {
 
     // Starts this agent's session now, so the server lists it from the
     // start. Nothing to do outside an agent's session.
+    // The agent sessions that still work, and where.
+    pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
+        self.get("/sessions")
+    }
+
+    // This shell's agent session says where it works. A shell with no agent
+    // has no session to place, and says nothing.
+    pub fn place(&self, place: &Place) -> Result<bool> {
+        if self.agent_session().is_none() {
+            return Ok(false);
+        }
+        let _: SessionInfo = self.send("PUT", "/sessions/current", place)?;
+        Ok(true)
+    }
+
     pub fn register_session(&self) -> Result<Option<String>> {
         let Some((agent, harness)) = self.agent_session() else {
             return Ok(None);
@@ -609,6 +625,42 @@ pub struct Hit {
     pub status: String,
     pub url: String,
     pub snippet: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub actor: String,
+    pub person: String,
+    pub agent: String,
+    pub machine: String,
+    pub project: Option<String>,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub started_at: i64,
+    pub last_seen_at: i64,
+}
+
+// Where the agent in `dir` works: the project, and the git worktree with its
+// branch and commit. What git cannot tell, such as a branch on a detached
+// head, stays out.
+pub fn place_of(dir: &Path) -> Place {
+    let git = |args: &[&str]| {
+        crate::git::run(dir, args)
+            .ok()
+            .map(|out| out.trim().to_string())
+            .filter(|out| !out.is_empty())
+    };
+    Place {
+        project: crate::Project::find_optional(dir)
+            .ok()
+            .flatten()
+            .map(|p| p.name),
+        worktree: git(&["rev-parse", "--show-toplevel"]),
+        branch: git(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        head: git(&["rev-parse", "--verify", "--quiet", "HEAD"]),
+    }
 }
 
 #[derive(Debug, Deserialize)]

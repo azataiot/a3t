@@ -115,7 +115,14 @@ pub fn run_hook(event: &HookEvent) -> Outcome {
                 .map(|start| hook::session_folder(&input, start))
                 .unwrap_or_default();
             lines.extend(hook::server_links(remote, &here));
+            lines.extend(crate::remote_cmd::place(remote, &here));
             lines
+        }
+        (Ok(Some(remote)), HookEvent::Stop) => {
+            let here = std::env::current_dir()
+                .map(|start| hook::session_folder(&input, start))
+                .unwrap_or_default();
+            crate::remote_cmd::place(remote, &here)
         }
         (Err(e), _) => vec![format!("ag: {e}")],
         _ => Vec::new(),

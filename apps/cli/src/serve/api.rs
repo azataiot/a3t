@@ -9,7 +9,7 @@ use super::identity::ServerMode;
 use super::{App, Shared, Viewer};
 use ag_core::docs::{self, Base, Scope};
 use ag_core::server::Actor;
-use ag_core::server::db::{DEFAULT_AGENT_TTL, NewSession, Session};
+use ag_core::server::db::{DEFAULT_AGENT_TTL, Level, NewSession, Place, Session};
 use ag_core::{ErrorKind, search};
 use axum::Json;
 use axum::Router;
@@ -32,8 +32,11 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let at = |path: &str| format!("{PREFIX}{path}");
     let router = router
         .route(&at("/whoami"), get(whoami))
-        .route(&at("/sessions"), post(start_session))
-        .route(&at("/sessions/{id}"), delete(end_session))
+        .route(&at("/sessions"), post(start_session).get(sessions))
+        .route(
+            &at("/sessions/{id}"),
+            delete(end_session).put(place_session),
+        )
         .route(&at("/projects"), get(projects))
         .route(&at("/p/{project}/docs"), get(project_docs))
         .route(&at("/u/docs"), get(user_docs))
@@ -162,30 +165,123 @@ struct SessionStarted {
 }
 
 #[derive(Serialize)]
-struct SessionView {
-    id: String,
-    person: String,
-    agent: String,
-    machine: String,
+pub(super) struct SessionView {
+    pub(super) id: String,
+    // How the history names the session's agent.
+    pub(super) actor: String,
+    pub(super) person: String,
+    pub(super) agent: String,
+    pub(super) machine: String,
     harness_session: Option<String>,
-    project: Option<String>,
-    started_at: i64,
+    pub(super) project: Option<String>,
+    pub(super) worktree: Option<String>,
+    pub(super) branch: Option<String>,
+    pub(super) head: Option<String>,
+    pub(super) started_at: i64,
+    pub(super) last_seen_at: i64,
+    placed_at: Option<i64>,
     ended_at: Option<i64>,
 }
 
 impl From<Session> for SessionView {
     fn from(s: Session) -> Self {
         SessionView {
+            actor: format!("{}, started by {}, on {}", s.agent, s.person, s.machine),
             id: s.id,
             person: s.person,
             agent: s.agent,
             machine: s.machine,
             harness_session: s.harness_session,
             project: s.project,
+            worktree: s.worktree,
+            branch: s.branch,
+            head: s.head,
             started_at: s.started_at,
+            last_seen_at: s.last_seen_at,
+            placed_at: s.placed_at,
             ended_at: s.ended_at,
         }
     }
+}
+
+// The agent sessions that still work, and where, as far as their hooks
+// said. A session in a project the reader cannot reach is left out.
+pub(super) fn working(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<SessionView>> {
+    let Some(mode) = &app.server else {
+        return Ok(Vec::new());
+    };
+    let hidden = app.reach(viewer)?.hidden();
+    let sessions = mode
+        .db
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .working_sessions()?;
+    Ok(sessions
+        .into_iter()
+        .filter(|s| s.project.as_ref().is_none_or(|p| !hidden.contains(p)))
+        .map(SessionView::from)
+        .collect())
+}
+
+async fn sessions(State(app): Shared, viewer: Viewer) -> Response {
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    if let Err(response) = mode(&app) {
+        return response;
+    }
+    blocking(move || match working(&app, &Viewer(Some(actor))) {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+// An agent session says where it works: its hooks call this when the
+// session starts and when each turn ends. `current` names the session of
+// the token that asks.
+async fn place_session(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(place): Json<Place>,
+) -> Response {
+    let (actor, mode) = match writer_on(&app, viewer, &headers) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    if id != "current" && actor.session_id() != Some(id.as_str()) {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "only a session says where it works: use `current` with its own token",
+        );
+    }
+    blocking(move || {
+        if let Some(project) = &place.project {
+            match mode.reach(&actor) {
+                Ok(reach) if reach.can(project, Level::Read) => {}
+                Ok(_) => {
+                    return problem(
+                        StatusCode::FORBIDDEN,
+                        format!("{} may not read in the project {project}", actor.person),
+                    );
+                }
+                Err(e) => return failed(&app, &e),
+            }
+        }
+        let placed = mode
+            .db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .place(&actor, &place);
+        match placed {
+            Ok(session) => Json(SessionView::from(session)).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
 }
 
 // The actor and the server of a write request.

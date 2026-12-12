@@ -3,8 +3,10 @@
 // store folders beside it; this file holds only who did what.
 
 mod access;
+mod place;
 
 pub use access::{Grant, Level, Reach};
+pub use place::Place;
 
 use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
@@ -14,7 +16,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -76,8 +78,17 @@ CREATE TABLE access (
 );
 ";
 
+// Version 3: where each agent session works, as its hooks report it: the
+// worktree, its branch and the commit it is on.
+const PLACE: &str = "
+ALTER TABLE sessions ADD COLUMN worktree TEXT;
+ALTER TABLE sessions ADD COLUMN branch TEXT;
+ALTER TABLE sessions ADD COLUMN head TEXT;
+ALTER TABLE sessions ADD COLUMN placed_at INTEGER;
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 2] = [SCHEMA, ACCESS];
+const STEPS: [&str; 3] = [SCHEMA, ACCESS, PLACE];
 
 pub struct Db {
     conn: Connection,
@@ -112,6 +123,11 @@ pub struct Session {
     pub started_at: i64,
     pub last_seen_at: i64,
     pub ended_at: Option<i64>,
+    // Where the session works, once its hooks have said.
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub placed_at: Option<i64>,
 }
 
 // What an agent's hook tells the server when its session starts.
@@ -614,7 +630,8 @@ impl Db {
 
 const SESSION_SELECT: &str =
     "SELECT s.id, p.name, s.agent, s.machine, s.harness_session, s.project,
-    s.started_at, s.last_seen_at, s.ended_at FROM sessions s JOIN people p ON p.id = s.person_id";
+    s.started_at, s.last_seen_at, s.ended_at, s.worktree, s.branch, s.head, s.placed_at
+    FROM sessions s JOIN people p ON p.id = s.person_id";
 
 fn session_row(row: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -627,6 +644,10 @@ fn session_row(row: &rusqlite::Row) -> rusqlite::Result<Session> {
         started_at: row.get(6)?,
         last_seen_at: row.get(7)?,
         ended_at: row.get(8)?,
+        worktree: row.get(9)?,
+        branch: row.get(10)?,
+        head: row.get(11)?,
+        placed_at: row.get(12)?,
     })
 }
 
