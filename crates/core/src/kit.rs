@@ -1,0 +1,483 @@
+// The rules and skills an agent reads, as an ag server hands them to a
+// machine that has no store. A scope's kit is its rules file and its skills:
+// the global rules and the hub skills for the user scope, and a project's
+// AGENTS.md and skills for a project.
+//
+// The machine keeps a copy in a mirror folder with the layout of a store
+// (`user/AGENTS.md`, `skills/`, `projects/<name>/AGENTS.md`,
+// `projects/<name>/skills/`), so the links that a store makes come from
+// the mirror instead.
+
+use crate::docs::{Base, Scope, revision};
+use crate::project::Project;
+use crate::{Error, Home, Result, rules, skills};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+// A skill file larger than this is left out of the kit, and named.
+pub const MAX_FILE: u64 = 1024 * 1024;
+// A kit stops growing at this size, and names what it left out.
+pub const MAX_KIT: u64 = 8 * 1024 * 1024;
+// A rules file holds at most this much.
+pub const MAX_RULES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rules {
+    pub text: Option<String>,
+    // The revision of the text, to pass as `base` when writing it. None
+    // when there is no rules file yet.
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub files: Vec<SkillFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillFile {
+    // Relative to the skill's folder, with `/` between parts.
+    pub path: String,
+    pub text: String,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Skills {
+    pub skills: Vec<Skill>,
+    // Files left out: not text, too large, or past the kit's size.
+    #[serde(default)]
+    pub skipped: Vec<String>,
+}
+
+pub fn rules_file(home: &Home, scope: Scope) -> PathBuf {
+    match scope {
+        Scope::User => rules::global_source(home),
+        Scope::Project(p) => rules::store_file(home, p),
+    }
+}
+
+pub fn skills_dir(home: &Home, scope: Scope) -> PathBuf {
+    match scope {
+        Scope::User => home.root.join("skills"),
+        Scope::Project(p) => home.project(p).join("skills"),
+    }
+}
+
+pub fn read_rules(home: &Home, scope: Scope) -> Result<Rules> {
+    if let Scope::Project(p) = scope {
+        crate::docs::check_part(p)?;
+    }
+    let file = rules_file(home, scope);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Ok(Rules {
+            revision: Some(revision(&text)),
+            text: Some(text),
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Rules {
+            text: None,
+            revision: None,
+        }),
+        Err(e) => Err(Error::io(&file, e)),
+    }
+}
+
+pub struct Written {
+    pub file: PathBuf,
+    pub revision: String,
+    pub created: bool,
+    pub changed: bool,
+}
+
+// Writes a scope's rules whole. `base` is the revision the writer read, or
+// New for rules that must not exist yet.
+pub fn write_rules(home: &Home, scope: Scope, text: &str, base: Base) -> Result<Written> {
+    if let Scope::Project(p) = scope {
+        crate::docs::check_part(p)?;
+        if !home.project(p).is_dir() {
+            return Err(Error::not_found(format!("no project named {p}")));
+        }
+    }
+    if text.len() as u64 > MAX_RULES {
+        return Err(Error::invalid(format!(
+            "a rules file holds at most {} KiB",
+            MAX_RULES / 1024
+        )));
+    }
+    let file = rules_file(home, scope);
+    let current = read_rules(home, scope)?.text;
+    match (&current, base) {
+        (None, Base::Revision(_)) => {
+            return Err(Error::conflict(
+                "the rules are not there any more: read them again",
+            ));
+        }
+        (Some(_), Base::New) => {
+            return Err(Error::conflict(
+                "the rules are there already: read them first",
+            ));
+        }
+        (Some(now), Base::Revision(want)) if revision(now) != want => {
+            return Err(Error::conflict(
+                "the rules changed since you read them: read them again",
+            ));
+        }
+        (Some(now), _) if now == text => {
+            return Ok(Written {
+                file,
+                revision: revision(text),
+                created: false,
+                changed: false,
+            });
+        }
+        _ => {}
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    crate::fs_util::write_atomic(&file, text.as_bytes(), None, true)?;
+    Ok(Written {
+        file,
+        revision: revision(text),
+        created: current.is_none(),
+        changed: true,
+    })
+}
+
+// Every skill of a scope with its files. A file that is not text, a link,
+// or too large is left out and named in `skipped`.
+pub fn read_skills(home: &Home, scope: Scope) -> Result<Skills> {
+    if let Scope::Project(p) = scope {
+        crate::docs::check_part(p)?;
+    }
+    let dir = skills_dir(home, scope);
+    let mut out = Skills::default();
+    let mut total = 0u64;
+    for name in skills::names(&dir) {
+        let root = dir.join(&name);
+        let mut files = Vec::new();
+        let mut paths = Vec::new();
+        walk(&root, &root, &mut paths)?;
+        paths.sort();
+        for (rel, path) in paths {
+            let shown = format!("{name}/{rel}");
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::io(&path, e))?;
+            if !meta.is_file() {
+                out.skipped.push(format!("{shown}: not a plain file"));
+                continue;
+            }
+            if meta.len() > MAX_FILE {
+                out.skipped.push(format!("{shown}: larger than 1 MiB"));
+                continue;
+            }
+            if total + meta.len() > MAX_KIT {
+                out.skipped.push(format!("{shown}: the skills pass 8 MiB"));
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+            let Ok(text) = String::from_utf8(bytes) else {
+                out.skipped.push(format!("{shown}: not text"));
+                continue;
+            };
+            total += meta.len();
+            files.push(SkillFile {
+                path: rel,
+                text,
+                executable: is_executable(&meta),
+            });
+        }
+        out.skills.push(Skill { name, files });
+    }
+    Ok(out)
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+// The files under a skill folder, by their path relative to it. Hidden
+// entries are left out, as a store's sync leaves them.
+fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(dir, e))?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| Error::io(&path, e))?;
+        if kind.is_dir() {
+            walk(root, &path, out)?;
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| Error::new(e.to_string()))?
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        out.push((rel, path));
+    }
+    Ok(())
+}
+
+// A path from the server, checked before it names a file on this machine.
+fn safe_relative(path: &str) -> Result<PathBuf> {
+    let parsed = Path::new(path);
+    let plain = !path.is_empty()
+        && !path.contains('\\')
+        && parsed.components().all(
+            |c| matches!(c, Component::Normal(part) if !part.to_string_lossy().starts_with('.')),
+        );
+    if !plain {
+        return Err(Error::invalid(format!(
+            "the server sent a skill file named {path:?}, which ag will not write"
+        )));
+    }
+    Ok(parsed.to_path_buf())
+}
+
+// Puts a scope's rules and skills into the mirror, replacing what the mirror
+// held for that scope. A skill folder keeps its path, so links into the
+// mirror stay valid; a skill the server no longer has goes away, and the
+// links to it with it.
+pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) -> Result<()> {
+    if let Scope::Project(p) = scope {
+        crate::docs::check_part(p)?;
+    }
+    let rules_at = rules_file(mirror, scope);
+    match &found_rules.text {
+        Some(text) => {
+            if let Some(parent) = rules_at.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+            }
+            crate::fs_util::write_atomic(&rules_at, text.as_bytes(), None, true)?;
+        }
+        None => match std::fs::remove_file(&rules_at) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io(&rules_at, e)),
+        },
+    }
+    let dir = skills_dir(mirror, scope);
+    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    for skill in &found.skills {
+        crate::docs::check_part(&skill.name)?;
+        let fresh = dir.join(format!(".{}.new", skill.name));
+        remove_dir(&fresh)?;
+        for file in &skill.files {
+            let rel = safe_relative(&file.path)?;
+            let path = fresh.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+            }
+            let mode = if file.executable { 0o755 } else { 0o644 };
+            crate::fs_util::write_atomic(&path, file.text.as_bytes(), Some(mode), true)?;
+        }
+        let at = dir.join(&skill.name);
+        remove_dir(&at)?;
+        std::fs::rename(&fresh, &at).map_err(|e| Error::io(&at, e))?;
+    }
+    for name in skills::names(&dir) {
+        if !found.skills.iter().any(|s| s.name == name) {
+            remove_dir(&dir.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_dir(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::io(path, e)),
+    }
+}
+
+// Links a project's rules and skills from the mirror into its repo, as a
+// store's session hook does. The lines say what changed for the rules. The rules link names the mirror file itself,
+// since a machine with no store has no ./a3t link. A repo with its own
+// AGENTS.md keeps it.
+pub fn link_project(mirror: &Home, project: &Project) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    let source = rules_file(mirror, Scope::Project(&project.name));
+    let link = project.root.join(rules::FILE);
+    let tracked = crate::git::succeeds(
+        &project.root,
+        &["ls-files", "--error-unmatch", "--", rules::FILE],
+    );
+    if source.is_file() && !tracked {
+        match std::fs::read_link(&link) {
+            Ok(existing) if existing == source => {
+                crate::init::ignore_link(&project.root, rules::FILE)?;
+            }
+            // A link this machine's store made, or an older copy, gives way
+            // to the server's rules.
+            Ok(existing) if existing.starts_with(&mirror.root) || existing == rules::target() => {
+                std::fs::remove_file(&link).map_err(|e| Error::io(&link, e))?;
+                std::os::unix::fs::symlink(&source, &link).map_err(|e| Error::io(&link, e))?;
+                crate::init::ignore_link(&project.root, rules::FILE)?;
+            }
+            Ok(_) => lines.push(format!(
+                "{} links elsewhere, so the server's rules are not linked",
+                link.display()
+            )),
+            Err(_) if std::fs::symlink_metadata(&link).is_ok() => {}
+            Err(_) => {
+                std::os::unix::fs::symlink(&source, &link).map_err(|e| Error::io(&link, e))?;
+                crate::init::ignore_link(&project.root, rules::FILE)?;
+                lines.push(format!("{}: linked from the server", rules::FILE));
+            }
+        }
+    } else if !source.is_file()
+        && std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&mirror.root))
+    {
+        std::fs::remove_file(&link).map_err(|e| Error::io(&link, e))?;
+    }
+    // As in a store's session, the skill links report nothing unless they
+    // fail.
+    skills::link(mirror, &project.name, &project.root)?;
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home(path: &Path) -> Home {
+        Home {
+            root: path.to_path_buf(),
+        }
+    }
+
+    fn skill(root: &Path, name: &str, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let at = root.join(name).join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_kit_travels_from_a_store_to_a_mirror() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = home(&tmp.path().join("store"));
+        let copy = home(&tmp.path().join("mirror"));
+        std::fs::create_dir_all(store.project("myapp")).unwrap();
+        std::fs::write(rules::store_file(&store, "myapp"), "Be brief.\n").unwrap();
+        let skills_at = skills_dir(&store, Scope::Project("myapp"));
+        skill(
+            &skills_at,
+            "deploy",
+            &[("SKILL.md", "# Deploy\n"), ("scripts/run.sh", "echo hi\n")],
+        );
+        skill(&skills_at, "no-skill-md", &[("notes.md", "x")]);
+        std::fs::write(skills_at.join("deploy/logo.png"), [0xff, 0xfe, 0x00]).unwrap();
+
+        let scope = Scope::Project("myapp");
+        let found_rules = read_rules(&store, scope).unwrap();
+        let found = read_skills(&store, scope).unwrap();
+        assert_eq!(found.skills.len(), 1);
+        assert_eq!(
+            found.skills[0]
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["SKILL.md", "scripts/run.sh"]
+        );
+        assert_eq!(found.skipped, ["deploy/logo.png: not text"]);
+
+        mirror(&copy, scope, &found_rules, &found).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(rules::store_file(&copy, "myapp")).unwrap(),
+            "Be brief.\n"
+        );
+        let copied = skills_dir(&copy, scope).join("deploy/scripts/run.sh");
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "echo hi\n");
+
+        // A skill the server dropped leaves the mirror.
+        mirror(
+            &copy,
+            scope,
+            &Rules {
+                text: None,
+                revision: None,
+            },
+            &Skills::default(),
+        )
+        .unwrap();
+        assert!(!skills_dir(&copy, scope).join("deploy").exists());
+        assert!(!rules::store_file(&copy, "myapp").exists());
+    }
+
+    #[test]
+    fn a_mirror_refuses_a_path_that_leaves_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = home(tmp.path());
+        for path in ["../x", "/etc/x", "a/../../x", ".git/config", ""] {
+            let bad = Skills {
+                skills: vec![Skill {
+                    name: "deploy".into(),
+                    files: vec![SkillFile {
+                        path: path.into(),
+                        text: "x".into(),
+                        executable: false,
+                    }],
+                }],
+                skipped: Vec::new(),
+            };
+            let none = Rules {
+                text: None,
+                revision: None,
+            };
+            assert!(mirror(&copy, Scope::User, &none, &bad).is_err(), "{path}");
+        }
+        let bad_name = Skills {
+            skills: vec![Skill {
+                name: "..".into(),
+                files: Vec::new(),
+            }],
+            skipped: Vec::new(),
+        };
+        let none = Rules {
+            text: None,
+            revision: None,
+        };
+        assert!(mirror(&copy, Scope::User, &none, &bad_name).is_err());
+    }
+
+    #[test]
+    fn rules_are_written_against_the_revision_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = home(tmp.path());
+        let created = write_rules(&store, Scope::User, "One.\n", Base::New).unwrap();
+        assert!(created.created && created.changed);
+        assert!(write_rules(&store, Scope::User, "Two.\n", Base::New).is_err());
+        assert!(write_rules(&store, Scope::User, "Two.\n", Base::Revision("old")).is_err());
+        let edited = write_rules(
+            &store,
+            Scope::User,
+            "Two.\n",
+            Base::Revision(&created.revision),
+        )
+        .unwrap();
+        assert!(!edited.created && edited.changed);
+        assert_eq!(
+            read_rules(&store, Scope::User).unwrap().text.as_deref(),
+            Some("Two.\n")
+        );
+        assert!(write_rules(&store, Scope::Project("ghost"), "x", Base::Any).is_err());
+    }
+}

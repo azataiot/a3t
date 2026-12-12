@@ -15,6 +15,7 @@ pub mod hook;
 pub mod hooks_install;
 pub mod ignore;
 pub mod init;
+pub mod kit;
 pub mod memory;
 pub mod migrate;
 pub mod notes;

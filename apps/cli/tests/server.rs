@@ -1024,6 +1024,136 @@ fn an_agent_uses_the_server_through_mcp() {
 }
 
 #[test]
+fn a_machine_with_no_store_links_rules_and_skills_from_the_server() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let put = |path: &str, body: &str| {
+        let at = data_dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    };
+    put("projects/demo/AGENTS.md", "Be brief.\n");
+    put("projects/demo/skills/deploy/SKILL.md", "# Deploy\n");
+    put(
+        "projects/demo/skills/deploy/scripts/run.sh",
+        "echo deploy\n",
+    );
+    put("skills/review/SKILL.md", "# Review\n");
+    let server = start(&sb, data);
+
+    // The API: rules read and written against a revision, skills read whole.
+    let http = client();
+    let bearer = format!("Bearer {token}");
+    let mut rules = http
+        .get(&format!("{}/api/v1/p/demo/rules", server.base))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    let rules = json(&mut rules);
+    assert_eq!(rules["text"], "Be brief.\n");
+    let write = |path: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method("PUT")
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", &bearer)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap().status().as_u16()
+    };
+    let global = serde_json::json!({"text": "Write tests.\n", "base": "new"});
+    assert_eq!(write("/u/rules", global.clone()), 201);
+    assert_eq!(write("/u/rules", global), 409);
+    let stale = serde_json::json!({"text": "Be short.\n", "base": "old"});
+    assert_eq!(write("/p/demo/rules", stale), 409);
+    assert_eq!(
+        write("/p/ghost/rules", serde_json::json!({"text": "x"})),
+        404
+    );
+    let mut skills = http
+        .get(&format!("{}/api/v1/p/demo/skills", server.base))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    let skills = json(&mut skills);
+    assert_eq!(skills["skills"][0]["name"], "deploy");
+    assert_eq!(skills["skills"][0]["files"][1]["path"], "scripts/run.sh");
+
+    // A machine with no store, pointed at the server.
+    let run = |args: &[&str], input: &str, cwd: &std::path::Path| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", cwd, args)
+            .env("CLAUDE_CODE_SESSION_ID", "c-1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+        &sb.root,
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n"), &sb.root));
+    let claude = sb.root.join("home/.claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
+
+    let hook = run(&["hook", "session-start"], "", &repo);
+    assert!(hook.status.success());
+    let said = String::from_utf8_lossy(&hook.stdout).to_string();
+    assert!(!said.contains("failed"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
+        "Be brief.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".claude/skills/deploy/scripts/run.sh")).unwrap(),
+        "echo deploy\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(claude.join("skills/review/SKILL.md")).unwrap(),
+        "# Review\n"
+    );
+    let ignored = sb.git(&repo, &["status", "--porcelain"]);
+    assert!(!ignored.contains("AGENTS.md"), "{ignored}");
+
+    let listed = text(&run(&["skills", "list"], "", &repo));
+    assert!(
+        listed.contains("hub: review") && listed.contains("demo: deploy"),
+        "{listed}"
+    );
+
+    // A skill the server drops leaves this machine at the next session.
+    std::fs::remove_dir_all(data_dir.join("projects/demo/skills/deploy")).unwrap();
+    std::fs::write(data_dir.join("projects/demo/AGENTS.md"), "Be terse.\n").unwrap();
+    assert!(run(&["hook", "session-start"], "", &repo).status.success());
+    assert!(!repo.join(".claude/skills/deploy").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
+        "Be terse.\n"
+    );
+}
+
+#[test]
 fn a_project_that_names_people_is_closed_to_the_others() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
