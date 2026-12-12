@@ -24,6 +24,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server person add`, `list`, `remove` | The people of this server. Removing a person stops all their tokens and agent sessions |
 | `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
 | `ag server access grant`, `revoke`, `list` | Who may read or write each project. See [Who reaches a project](#who-reaches-a-project) |
+| `ag server fold` | Make each flat doc an import brought in a folder, as `ag docs fold` does in a store, with the moves in the history. It runs only while the server is stopped |
 | `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
 | `ag server log` | The newest writes, with who made each |
 
@@ -63,6 +64,8 @@ From then on these commands go to the server instead of the store:
 | `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
 | `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
 | `ag search <words>` | Search every doc on the server |
+| `ag docs check <doc>` | Check the doc's typed questions. `ag docs fold` points to `ag server fold`, which runs where the server does |
+| `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text. `ag memory show` reads agent folders in a store, so it points to these |
 
 Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
 

@@ -1392,6 +1392,109 @@ fn an_agent_session_says_where_it_works() {
 }
 
 #[test]
+fn docs_check_fold_and_memory_work_with_a_server() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let put = |path: &str, body: &str| {
+        let at = data_dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    };
+    let question =
+        ":::question key=ready mode=boolean\nReady?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n";
+    put(
+        "projects/demo/docs/plan/index.md",
+        &format!("# Plan\n\n{question}"),
+    );
+    put(
+        "projects/demo/docs/broken/index.md",
+        &format!("# Broken\n\n{}", question.replace(" (Recommended)", "")),
+    );
+    // A flat doc, as an import brings from an older store.
+    put("projects/demo/docs/old.md", "# Old\n\nKept.\n");
+    put("projects/demo/memory/decisions.md", "Ship on Fridays.\n");
+    put("memory/habits.md", "Short commits.\n");
+
+    let server = start(&sb, data);
+    let running = ag(&["fold"]);
+    assert!(!running.status.success());
+    assert!(
+        String::from_utf8_lossy(&running.stderr).contains("is serving"),
+        "{running:?}"
+    );
+
+    let app = sb.root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("ag.toml"), "[project]\nname = 'demo'\n").unwrap();
+    let run = |args: &[&str]| sb.az("dev", &app, args);
+    text(&run(&["remote", "set", &server.base, "--machine", "dev"]));
+    text(&sb.az_input("dev", &app, &["remote", "login"], &format!("{token}\n")));
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+
+    assert_eq!(
+        text(&run(&["docs", "check", "plan"])),
+        "plan: 1 questions checked\n"
+    );
+    assert!(failed(run(&["docs", "check", "broken"])).contains("exactly one"));
+    assert!(failed(run(&["docs", "fold"])).contains("ag server fold"));
+
+    let listed = text(&run(&["memory", "list"]));
+    assert_eq!(
+        listed,
+        "user: 1 note\n  habits.md\ndemo: 1 note\n  decisions.md\n"
+    );
+    assert_eq!(
+        text(&run(&["memory", "read", "decisions.md"])),
+        "Ship on Fridays.\n"
+    );
+    assert_eq!(
+        text(&run(&["memory", "read", "habits.md", "--user"])),
+        "Short commits.\n"
+    );
+    assert!(failed(run(&["memory", "read", "../x.md"])).contains("not a note path"));
+    assert!(failed(run(&["memory", "show", "claude"])).contains("ag memory list"));
+
+    // The flat doc is no doc until the server folds it, with the server stopped.
+    let names = |base: &str| {
+        let mut http = client()
+            .get(&format!("{base}/api/v1/p/demo/docs"))
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap();
+        json(&mut http).to_string()
+    };
+    assert!(!names(&server.base).contains("\"old\""));
+    drop(server);
+    let folded = text(&ag(&["fold"]));
+    assert!(folded.contains("demo: folded 1 doc"), "{folded}");
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("projects/demo/docs/old/index.md")).unwrap(),
+        "# Old\n\nKept.\n"
+    );
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an|%s"])
+        .current_dir(&data_dir)
+        .output()
+        .unwrap();
+    assert_eq!(text(&log), "ag server|az: fold the flat docs of demo\n");
+    assert!(text(&ag(&["fold"])).contains("every doc is a folder"));
+    let server = start(&sb, data);
+    assert!(names(&server.base).contains("\"old\""));
+}
+
+#[test]
 fn an_agent_hands_a_task_to_a_person() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
