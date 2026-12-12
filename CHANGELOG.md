@@ -11,6 +11,19 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.11.0](https://github.com/azataiot/ag/compare/v0.10.0...v0.11.0) (2026-12-12)
+
+
+### Features
+
+* **server:** add tasks with claim and hand-off ([#52](https://github.com/azataiot/ag/issues/52)) ([0629398](https://github.com/azataiot/ag/commit/0629398f8250335dfed30906bdaf860b10d51f76))
+* **server:** check docs, fold and read memory with a server ([#49](https://github.com/azataiot/ag/issues/49)) ([14cfe78](https://github.com/azataiot/ag/commit/14cfe785018ec98ac9c59f1186a8fb7b1c0b8dd2))
+* **server:** let each project name who may read or write it ([#46](https://github.com/azataiot/ag/issues/46)) ([6320bb4](https://github.com/azataiot/ag/commit/6320bb47f5d59bb41b1da29bb51cfbe5a3b0b941))
+* **server:** report where each agent session works ([#51](https://github.com/azataiot/ag/issues/51)) ([96aa70d](https://github.com/azataiot/ag/commit/96aa70dc14b329a0f1f0ef949906ab77799e8e1c))
+* **server:** serve rules and skills to machines that use the server ([#47](https://github.com/azataiot/ag/issues/47)) ([cf27b45](https://github.com/azataiot/ag/commit/cf27b45799a2925def023be0de760d1f6cfe1654))
+* **server:** show a board of who works on what ([#53](https://github.com/azataiot/ag/issues/53)) ([6d2d6e3](https://github.com/azataiot/ag/commit/6d2d6e3e1e5e4eb0e2248fb2fb62804db258559c))
+* **server:** stream a long MCP tool call's progress ([#50](https://github.com/azataiot/ag/issues/50)) ([23dc738](https://github.com/azataiot/ag/commit/23dc738090d9b9c3391c983eb796059eb551e4ed))
+
 ## [0.10.0](https://github.com/azataiot/ag/compare/v0.9.0...v0.10.0) (2026-12-11)
 
 
