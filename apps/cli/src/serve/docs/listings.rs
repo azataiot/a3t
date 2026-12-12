@@ -1,6 +1,6 @@
 use super::{in_store, loaded_of};
 use crate::serve::pages::pages_origin;
-use crate::serve::{App, Shared, blocking, home_crumb, project_crumb, query_value, render};
+use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
 use ag_core::docs::Scope;
 use ag_core::{Home, comments, datasets, docs, pages, sheets};
@@ -145,12 +145,13 @@ struct IndexPage {
 
 const RECENT: usize = 10;
 
-pub(in crate::serve) async fn index(State(app): Shared) -> Response {
-    blocking(move || render_index(&app)).await
+pub(in crate::serve) async fn index(State(app): Shared, viewer: Viewer) -> Response {
+    blocking(move || render_index(&app, &viewer)).await
 }
 
-fn render_index(app: &App) -> Response {
-    let projects = match docs::projects(&app.home) {
+fn render_index(app: &App, viewer: &Viewer) -> Response {
+    let projects = docs::projects(&app.home).and_then(|all| Ok(app.reach(viewer)?.readable(all)));
+    let projects = match projects {
         Ok(projects) => projects,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };

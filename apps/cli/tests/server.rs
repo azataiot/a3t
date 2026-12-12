@@ -1152,3 +1152,139 @@ fn a_machine_with_no_store_links_rules_and_skills_from_the_server() {
         "Be terse.\n"
     );
 }
+
+#[test]
+fn a_project_that_names_people_is_closed_to_the_others() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        format!("Bearer {}", added.lines().nth(1).unwrap())
+    };
+    let (ana, sam) = (token("Ana"), token("Sam"));
+    for project in ["open", "team"] {
+        let doc = data_dir.join(format!("projects/{project}/docs/plan/index.md"));
+        std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+        std::fs::write(
+            &doc,
+            format!("---\ntitle: Plan\n---\n\nQuokka {project}.\n"),
+        )
+        .unwrap();
+    }
+    assert!(text(&ag(&["access", "list"])).contains("no project names anyone"));
+    let granted = text(&ag(&["access", "grant", "Sam", "team", "--read"]));
+    assert!(granted.contains("Sam may read in team"), "{granted}");
+    assert!(granted.contains("team is now closed"), "{granted}");
+    assert!(text(&ag(&["access", "list"])).starts_with("team\tSam\tread\tsince "));
+
+    let server = start(&sb, data);
+    let http = client();
+    let get = |path: &str, auth: &str| {
+        http.get(&format!("{}{path}", server.base))
+            .header("Authorization", auth)
+            .call()
+            .unwrap()
+    };
+    let put = |path: &str, auth: &str| {
+        let body = serde_json::json!({"text": "---\ntitle: Note\n---\n\nHi.\n", "base": "new"});
+        let request = ureq::http::Request::builder()
+            .method("PUT")
+            .uri(format!("{}{path}", server.base))
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap().status().as_u16()
+    };
+
+    assert_eq!(
+        json(&mut get("/api/v1/projects", &ana)),
+        serde_json::json!(["open"])
+    );
+    assert_eq!(
+        json(&mut get("/api/v1/projects", &sam)),
+        serde_json::json!(["open", "team"])
+    );
+    assert_eq!(get("/api/v1/p/team/docs", &ana).status().as_u16(), 403);
+    assert_eq!(
+        get("/api/v1/p/te%61m/docs/plan", &ana).status().as_u16(),
+        403
+    );
+    assert_eq!(get("/p/team", &ana).status().as_u16(), 403);
+    assert_eq!(get("/p/team/docs/plan", &ana).status().as_u16(), 403);
+    assert_eq!(get("/api/v1/p/team/docs/plan", &sam).status().as_u16(), 200);
+    assert_eq!(get("/p/team/docs/plan", &sam).status().as_u16(), 200);
+    assert_eq!(put("/api/v1/p/team/docs/note", &sam), 403);
+    assert_eq!(put("/api/v1/p/open/docs/note", &ana), 201);
+
+    let hits = |auth: &str| {
+        json(&mut get("/api/v1/search?q=quokka", auth))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["project"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hits(&ana), ["open"]);
+    let mut seen = hits(&sam);
+    seen.sort();
+    assert_eq!(seen, ["open", "team"]);
+    let page = get("/search/results?q=quokka", &ana)
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert!(page.contains("open") && !page.contains("/p/team"), "{page}");
+    let index = get("/", &ana).body_mut().read_to_string().unwrap();
+    assert!(!index.contains("/p/team"), "{index}");
+
+    let mcp = |auth: &str, tool: &str, args: serde_json::Value| {
+        let body = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}});
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}/mcp?machine=dev", server.base))
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .body(body.to_string())
+            .unwrap();
+        json(&mut http.run(request).unwrap())["result"].clone()
+    };
+    let refused = mcp(
+        &ana,
+        "read_doc",
+        serde_json::json!({"project": "team", "doc": "plan"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    let read = mcp(
+        &sam,
+        "read_doc",
+        serde_json::json!({"project": "team", "doc": "plan"}),
+    );
+    assert_eq!(read["isError"], false, "{read}");
+    let wrote = mcp(
+        &sam,
+        "write_doc",
+        serde_json::json!({"project": "team", "doc": "note", "text": "Hi.\n", "base": "new"}),
+    );
+    assert_eq!(wrote["isError"], true, "{wrote}");
+    let listed = mcp(&ana, "list_projects", serde_json::json!({}));
+    assert_eq!(
+        listed["structuredContent"]["items"],
+        serde_json::json!(["open"]),
+        "{listed}"
+    );
+
+    text(&ag(&["access", "grant", "Sam", "team"]));
+    assert_eq!(put("/api/v1/p/team/docs/note", &sam), 201);
+    let revoked = text(&ag(&["access", "revoke", "Sam", "team"]));
+    assert!(revoked.contains("team names no one now"), "{revoked}");
+    assert_eq!(get("/api/v1/p/team/docs", &ana).status().as_u16(), 200);
+}
