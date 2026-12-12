@@ -282,12 +282,17 @@ async fn end_session(
 }
 
 async fn projects(State(app): Shared, viewer: Viewer) -> Response {
-    if let Err(response) = reader(viewer) {
-        return response;
-    }
-    blocking(move || match docs::projects(&app.home) {
-        Ok(names) => Json(names).into_response(),
-        Err(e) => failed(&app, &e),
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let names = docs::projects(&app.home)
+            .and_then(|all| Ok(app.reach(&Viewer(Some(actor)))?.readable(all)));
+        match names {
+            Ok(names) => Json(names).into_response(),
+            Err(e) => failed(&app, &e),
+        }
     })
     .await
 }
@@ -540,21 +545,23 @@ struct Found {
 }
 
 async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuery>) -> Response {
-    if let Err(response) = reader(viewer) {
-        return response;
-    }
-    blocking(move || match found(&app, &query) {
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || match found(&app, &Viewer(Some(actor)), &query) {
         Ok(hits) => Json(hits).into_response(),
         Err(e) => failed(&app, &e),
     })
     .await
 }
 
-fn found(app: &App, query: &SearchQuery) -> ag_core::Result<Vec<Found>> {
+fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec<Found>> {
     let filter = search::Filter {
         kind: query.kind.clone(),
         disposition: None,
         all: query.all,
+        hidden: app.reach(viewer)?.hidden(),
     };
     let limit = query.limit.unwrap_or(20).clamp(1, SEARCH_LIMIT);
     let hits = search::search(&app.home, &query.q, limit, &filter)?;

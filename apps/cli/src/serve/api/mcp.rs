@@ -16,7 +16,7 @@ use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, sco
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
-use ag_core::server::db::NewSession;
+use ag_core::server::db::{Level, NewSession};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
@@ -412,6 +412,28 @@ async fn call(
         Ok(args) => args,
         Err(e) => return Ok(Err(ag_core::Error::invalid(format!("bad arguments: {e}")))),
     };
+    // A tool on one project needs access to it: reading for a read-only
+    // tool, writing for the rest.
+    if let Some(project) = args.project.clone() {
+        let read_only = TOOLS.iter().any(|t| t.0 == name && t.2);
+        let need = if read_only { Level::Read } else { Level::Write };
+        let (work, who) = (app.clone(), actor.clone());
+        let checked = tokio::task::spawn_blocking(move || {
+            let reach = work.reach(&Viewer(Some(who.clone())))?;
+            if reach.can(&project, need) {
+                return Ok(());
+            }
+            Err(ag_core::Error::permission(match need {
+                Level::Read => format!("{} may not read the project {project}", who.person),
+                Level::Write => format!("{} may not write in the project {project}", who.person),
+            }))
+        })
+        .await
+        .unwrap_or_else(|e| Err(ag_core::Error::new(e.to_string())));
+        if let Err(e) = checked {
+            return Ok(Err(e));
+        }
+    }
     if name == "wait_for_review" {
         let target = match need(args.doc, "doc") {
             Ok(doc) => Arc::new(Target {
@@ -445,9 +467,13 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             "actor": actor.to_string(),
             "author": actor.comment_author(),
         })),
-        "list_projects" => to_value(ag_core::docs::projects(&app.home)?),
+        "list_projects" => to_value(
+            app.reach(&Viewer(Some(actor.clone())))?
+                .readable(ag_core::docs::projects(&app.home)?),
+        ),
         "search" => to_value(found(
             app,
+            &Viewer(Some(actor.clone())),
             &SearchQuery {
                 q: need(args.query, "query")?,
                 limit: args.limit,

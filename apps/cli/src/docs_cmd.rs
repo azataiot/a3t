@@ -253,6 +253,7 @@ pub fn search(
         kind,
         disposition,
         all,
+        ..Default::default()
     };
     let hits = ag_core::search::search(home, &words.join(" "), limit, &filter)?;
     if hits.is_empty() {

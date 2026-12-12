@@ -127,15 +127,20 @@ struct Connections {
 
 pub(super) async fn project_connections(
     State(app): Shared,
+    viewer: Viewer,
     Path((project, name)): Path<(String, String)>,
 ) -> Response {
-    blocking(move || graph(&app, Scope::Project(&project), &name)).await
+    blocking(move || graph(&app, &viewer, Scope::Project(&project), &name)).await
 }
-pub(super) async fn user_connections(State(app): Shared, Path(name): Path<String>) -> Response {
-    blocking(move || graph(&app, Scope::User, &name)).await
+pub(super) async fn user_connections(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(name): Path<String>,
+) -> Response {
+    blocking(move || graph(&app, &viewer, Scope::User, &name)).await
 }
-fn graph(app: &App, scope: Scope, name: &str) -> Response {
-    match connections(app, scope, name) {
+fn graph(app: &App, viewer: &Viewer, scope: Scope, name: &str) -> Response {
+    match connections(app, viewer, scope, name) {
         Ok(graph) => Json(graph).into_response(),
         Err(e) => app.fail_error(&e),
     }
@@ -153,12 +158,12 @@ fn attachment_path(path: &str) -> Option<(&str, &str)> {
     Some((path.strip_suffix(resource)?.strip_suffix('/')?, rel))
 }
 
-fn connections(app: &App, scope: Scope, name: &str) -> Result<Connections> {
+fn connections(app: &App, viewer: &Viewer, scope: Scope, name: &str) -> Result<Connections> {
     let current = docs::find(&app.home, scope, name)?;
     let here = format!("{}/{}", scope.web_path(), href_path(&current.name));
     let origin = Url::parse(app.home.web_url()?.as_deref().unwrap_or("http://localhost"))
         .map_err(|e| Error::invalid(e.to_string()))?;
-    let projects = docs::projects(&app.home)?;
+    let projects = app.reach(viewer)?.readable(docs::projects(&app.home)?);
     let mut graph = Connections::default();
     let mut documents = BTreeMap::new();
     for scope in std::iter::once(Scope::User).chain(projects.iter().map(|p| Scope::Project(p))) {

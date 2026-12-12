@@ -42,6 +42,11 @@ pub enum ServerAction {
         #[command(subcommand)]
         action: TokenAction,
     },
+    /// Who may read or write each project: a project that names no one is open to everyone
+    Access {
+        #[command(subcommand)]
+        action: AccessAction,
+    },
     /// The agent sessions that have not ended
     Sessions,
     /// The newest writes, with who made each
@@ -64,6 +69,22 @@ pub enum PersonAction {
     List,
     /// Remove a person: their tokens and agent sessions stop working
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum AccessAction {
+    /// Let a person write in a project, or only read it with --read. The project then closes to anyone not named
+    Grant {
+        person: String,
+        project: String,
+        /// Read only
+        #[arg(long)]
+        read: bool,
+    },
+    /// Take a person's access to a project away
+    Revoke { person: String, project: String },
+    /// The grants of every project, or of one
+    List { project: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -210,6 +231,75 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 TokenAction::Revoke { id } => {
                     db.revoke_token(id)?;
                     vec![format!("token {id} revoked")]
+                }
+            }
+        }
+        ServerAction::Access { action } => {
+            let db = server.open()?;
+            match action {
+                AccessAction::Grant {
+                    person,
+                    project,
+                    read,
+                } => {
+                    let level = if read {
+                        server::db::Level::Read
+                    } else {
+                        server::db::Level::Write
+                    };
+                    let first = db.grants(Some(&project))?.is_empty();
+                    let grant = db.grant(&person, &project, level)?;
+                    let mut lines = vec![format!(
+                        "{} may {} in {}",
+                        grant.person,
+                        match grant.level {
+                            server::db::Level::Read => "read",
+                            server::db::Level::Write => "read and write",
+                        },
+                        grant.project
+                    )];
+                    if first {
+                        lines.push(format!(
+                            "{} is now closed to everyone it does not name",
+                            grant.project
+                        ));
+                    }
+                    lines
+                }
+                AccessAction::Revoke { person, project } => {
+                    let open = db.revoke_access(&person, &project)?;
+                    let mut lines = vec![format!(
+                        "{person} no longer has access of their own to {project}"
+                    )];
+                    if open {
+                        lines.push(format!(
+                            "{project} names no one now, so every person may read and write it"
+                        ));
+                    }
+                    lines
+                }
+                AccessAction::List { project } => {
+                    let grants = db.grants(project.as_deref())?;
+                    if grants.is_empty() {
+                        vec![match project {
+                            Some(p) => format!("{p} names no one: every person may read and write it"),
+                            None => "no project names anyone: every person may read and write every project".to_string(),
+                        }]
+                    } else {
+                        grants
+                            .into_iter()
+                            .map(|g| {
+                                format!(
+                                    "{}\t{}\t{}\tsince {}{}",
+                                    g.project,
+                                    g.person,
+                                    g.level,
+                                    server::utc(g.granted_at),
+                                    if g.removed { "\tremoved" } else { "" }
+                                )
+                            })
+                            .collect()
+                    }
                 }
             }
         }
