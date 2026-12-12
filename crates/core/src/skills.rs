@@ -5,6 +5,11 @@ use std::path::{Path, PathBuf};
 
 const AGENT_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
 
+// The skills of a folder: each folder in it that holds a SKILL.md.
+pub fn names(dir: &Path) -> Vec<String> {
+    skill_names(dir)
+}
+
 fn skill_names(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .into_iter()

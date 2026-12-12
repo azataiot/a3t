@@ -38,3 +38,7 @@ ag skills link             # link this project's skills into .claude/skills and 
 The benefit: you write a skill one time, and no repo holds a copy that can drift. On each machine, the session-start hook syncs and then links the skills for every agent. `ag skills install --all` and `ag skills link` do the same links by hand. When a skill leaves the store, ag removes its link.
 
 ag keeps the project links out of git through the `info/exclude` file of the repo. An entry that is a real folder, or a link to another place, stays as it is.
+
+## With an ag server
+
+On a machine that uses an [ag server](server.md), the rules and skills come from the server, not the store: the session-start hook and the `ag rules` and `ag skills` commands fetch them into `~/.ag/mirror` and link them from there.

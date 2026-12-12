@@ -10,6 +10,17 @@ const STOP_INTERVAL: Duration = Duration::from_secs(300);
 // A hook never fails a session: each problem becomes one line for the agent
 // to pass on, and the session goes on with the local state.
 pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<String> {
+    session_start_with(home, cwd, file_pane_hint, true)
+}
+
+// The same, with the rules and skill links left to the caller: a machine
+// that uses an ag server links them from the server's copy instead.
+pub fn session_start_with(
+    home: &Home,
+    cwd: &Path,
+    file_pane_hint: bool,
+    links: bool,
+) -> Vec<String> {
     let (project, mut lines) = owned(cwd);
     let Some(project) = project else {
         return lines;
@@ -29,7 +40,7 @@ pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<Strin
     );
     // The links go through ./a3t, and come after the sync so that rules and
     // skills another machine just pushed are linked in this session.
-    if has_link {
+    if has_link && links {
         step("the rules link", rules::link(home, &project).map(drop));
         step(
             "the worktree include link",
@@ -40,16 +51,51 @@ pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<Strin
             skills::link(home, &project.name, &project.root).map(drop),
         );
     }
-    step(
-        "the hub skill links",
-        crate::home::user_home().and_then(|user_home| {
-            skills::install_global(home, &crate::hooks_install::AGENTS, &user_home).map(drop)
-        }),
-    );
+    if links {
+        step(
+            "the hub skill links",
+            crate::home::user_home().and_then(|user_home| {
+                skills::install_global(home, &crate::hooks_install::AGENTS, &user_home).map(drop)
+            }),
+        );
+    }
     lines.extend(held);
     lines.extend(flat_doc_lines(home, &project.name));
     if file_pane_hint {
         lines.push(file_pane_line(home));
+    }
+    lines
+}
+
+// On a machine that uses an ag server: fetches the global rules, the hub
+// skills and the project's rules and skills into this machine's copy, then
+// links them as a store's session would. With no project here, only the hub
+// skills are linked.
+pub fn server_links(remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
+    let (project, mut lines) = owned(cwd);
+    let name = project.as_ref().map(|p| p.name.as_str());
+    match remote.fetch_kit(name) {
+        Ok(found) => lines.extend(found),
+        Err(e) => {
+            // The links stay as the last fetch left them.
+            lines.push(format!(
+                "ag: cannot fetch the rules and skills from {}: {e}",
+                remote.url
+            ));
+        }
+    }
+    let mirror = remote.mirror();
+    if let Some(project) = &project {
+        match crate::kit::link_project(&mirror, project) {
+            Ok(found) => lines.extend(found.into_iter().map(|l| format!("ag: {l}"))),
+            Err(e) => lines.push(format!("ag: the rules and skill links failed: {e}")),
+        }
+    }
+    let hub = crate::home::user_home().and_then(|user_home| {
+        skills::install_global(&mirror, &crate::hooks_install::AGENTS, &user_home)
+    });
+    if let Err(e) = hub {
+        lines.push(format!("ag: the hub skill links failed: {e}"));
     }
     lines
 }
