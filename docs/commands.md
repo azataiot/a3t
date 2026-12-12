@@ -26,7 +26,7 @@
 | `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
 | `ag pages add`, `list` | Add and list HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
-| `ag memory link`, `list`, `show`, `restore` | Agent memory in the store |
+| `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server |
 | `ag skills list`, `link`, `install` | Skills of the store and of this project |
 | `ag rules install` | Link the global rules file for each agent |
 | `ag hooks install` | Write the ag hook entries into the settings of an agent |

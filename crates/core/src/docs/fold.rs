@@ -86,6 +86,18 @@ struct Flat {
 // one commit, which moves what git holds and leaves a local edit to the
 // next sync and its screen.
 pub fn fold(home: &Home) -> Result<Vec<String>> {
+    fold_with(home, &|message| {
+        if !crate::git::succeeds(&home.root, &["diff", "--cached", "--quiet"]) {
+            crate::git::run(&home.root, &["commit", "--quiet", "-m", message])?;
+        }
+        Ok(())
+    })
+}
+
+// The fold, with the commit of each scope's moves left to `commit`: a store
+// commits what git already held, as its owner; the server records every
+// move in its history, as itself.
+pub fn fold_with(home: &Home, commit: &dyn Fn(&str) -> Result<()>) -> Result<Vec<String>> {
     let _turn = crate::sync::take_turn(&home.root)?;
     let in_git = home.root.join(".git").exists();
     if in_git && !crate::git::succeeds(&home.root, &["diff", "--cached", "--quiet"]) {
@@ -205,9 +217,8 @@ pub fn fold(home: &Home) -> Result<Vec<String>> {
                 "provenance folder"
             ),
         );
-        if in_git && !crate::git::succeeds(&home.root, &["diff", "--cached", "--quiet"]) {
-            let message = format!("az: fold the flat docs of {label}");
-            crate::git::run(&home.root, &["commit", "--quiet", "-m", &message])?;
+        if in_git {
+            commit(&format!("az: fold the flat docs of {label}"))?;
         }
         report.push(line);
     }
