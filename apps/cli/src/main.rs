@@ -411,6 +411,8 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             | Command::Memory {
                 action: MemoryAction::List | MemoryAction::Read { .. } | MemoryAction::Show { .. }
             }
+            | Command::Skills { .. }
+            | Command::Rules { .. }
     );
     if !serves {
         return Ok(Err(cli));
@@ -453,6 +455,19 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         } => remote_cmd::search(&remote, words, limit, kind, disposition, all)?,
         Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
         Command::Memory { action } => remote_cmd::memory(&remote, cwd, action)?,
+        // Rules and skills come from the server's copy on this machine,
+        // fetched fresh first.
+        Command::Skills { action } => {
+            let here = ag_core::Project::find_optional(cwd)?;
+            let mut lines = remote.fetch_kit(here.as_ref().map(|p| p.name.as_str()))?;
+            lines.extend(agents_cmd::skills(&remote.mirror(), cwd, action)?);
+            lines
+        }
+        Command::Rules { action } => {
+            let mut lines = remote.fetch_kit(None)?;
+            lines.extend(agents_cmd::rules(&remote.mirror(), action)?);
+            lines
+        }
         _ => unreachable!("only the served commands reach here"),
     };
     Ok(Ok(lines))

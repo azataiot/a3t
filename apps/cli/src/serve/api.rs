@@ -20,6 +20,7 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod kit;
 mod mcp;
 mod memory;
 mod review;
@@ -43,6 +44,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         .route(&at("/u/docs/{doc}"), get(read_user_doc).put(write_user_doc))
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
+    let router = kit::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
     review::mount(router, &at("/u/docs/{doc}"))

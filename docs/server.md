@@ -67,6 +67,8 @@ From then on these commands go to the server instead of the store:
 | `ag docs check <doc>` | Check the doc's typed questions. `ag docs fold` points to `ag server fold`, which runs where the server does |
 | `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text. `ag memory show` reads agent folders in a store, so it points to these |
 
+Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
+
 In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed.
 
 `ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
@@ -86,6 +88,8 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
 | `GET /search?q=…` | Search, with matched words in `[` and `]` |
 | `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory notes: markdown under the scope's `memory/` folder |
+| `GET`, `PUT /{scope}/rules` | The rules: `u` is the global `AGENTS.md`, a project its own. Read gives `text` and `revision`; write takes `text` and `base` |
+| `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 
 ## MCP
 

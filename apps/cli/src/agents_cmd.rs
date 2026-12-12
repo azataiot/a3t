@@ -99,24 +99,41 @@ pub enum SkillsAction {
 // A hook must never fail a session, so every problem is a line and the exit
 // code stays 0.
 pub fn run_hook(event: &HookEvent) -> Outcome {
+    let input = hook_input();
     let located = Home::locate().and_then(|home| {
         let start = std::env::current_dir()?;
-        Ok((home, hook::session_folder(&hook_input(), start)))
+        Ok((home, hook::session_folder(&input, start)))
     });
     // A machine that uses an ag server starts the agent's session there,
     // and may have no store at all.
     let remote = ag_core::remote::Remote::configured();
     let mut lines = match (&remote, event) {
-        (Ok(Some(remote)), HookEvent::SessionStart { .. }) => crate::remote_cmd::register(remote),
+        (Ok(Some(remote)), HookEvent::SessionStart { .. }) => {
+            let mut lines = crate::remote_cmd::register(remote);
+            // Rules and skills come from the server, store or no store.
+            let here = std::env::current_dir()
+                .map(|start| hook::session_folder(&input, start))
+                .unwrap_or_default();
+            lines.extend(hook::server_links(remote, &here));
+            lines
+        }
         (Err(e), _) => vec![format!("ag: {e}")],
         _ => Vec::new(),
     };
     let uses_server = !matches!(remote, Ok(None));
+    // With a server, a store that was never set up is no store at all.
+    let located = located.and_then(|(home, cwd)| {
+        if uses_server && !home.root.join(".git").exists() {
+            Err(ag_core::Error::new("no store"))
+        } else {
+            Ok((home, cwd))
+        }
+    });
     lines.extend(match (located, event) {
         (Err(_), _) if uses_server => Vec::new(),
         (Err(e), _) => vec![format!("a3t: {e}")],
         (Ok((home, cwd)), HookEvent::SessionStart { file_pane_hint }) => {
-            hook::session_start(&home, &cwd, *file_pane_hint)
+            hook::session_start_with(&home, &cwd, *file_pane_hint, !uses_server)
         }
         (Ok((home, cwd)), HookEvent::Stop) => hook::stop(&home, &cwd),
     });

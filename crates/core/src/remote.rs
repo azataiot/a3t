@@ -9,7 +9,7 @@
 
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
-use crate::{Error, Result};
+use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -248,6 +248,65 @@ impl Remote {
             base: Option<&'a str>,
         }
         self.send("PUT", &doc_path(project, doc)?, &Body { text, base })
+    }
+
+    // A scope's rules: the global rules, or a project's AGENTS.md.
+    pub fn rules(&self, project: Option<&str>) -> Result<crate::kit::Rules> {
+        self.get(&format!("{}/rules", scope_path(project)?))
+    }
+
+    pub fn put_rules(
+        &self,
+        project: Option<&str>,
+        text: &str,
+        base: Option<&str>,
+    ) -> Result<DocWritten> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            text: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base: Option<&'a str>,
+        }
+        let path = format!("{}/rules", scope_path(project)?);
+        self.send("PUT", &path, &Body { text, base })
+    }
+
+    // A scope's skills with their files: the hub skills, or a project's.
+    pub fn skills(&self, project: Option<&str>) -> Result<crate::kit::Skills> {
+        self.get(&format!("{}/skills", scope_path(project)?))
+    }
+
+    // The folder where this machine keeps the rules and skills it fetched
+    // from the server, laid out as a store.
+    pub fn mirror(&self) -> Home {
+        Home {
+            root: self.dir.join("mirror"),
+        }
+    }
+
+    // Fetches the user scope's rules and skills, and a project's when one
+    // is named, into the mirror. The lines name skill files the server
+    // left out.
+    pub fn fetch_kit(&self, project: Option<&str>) -> Result<Vec<String>> {
+        let mirror = self.mirror();
+        let mut lines = Vec::new();
+        let mut scopes = vec![None];
+        if project.is_some() {
+            scopes.push(project);
+        }
+        for scope in scopes {
+            let rules = self.rules(scope)?;
+            let skills = self.skills(scope)?;
+            for skipped in &skills.skipped {
+                lines.push(format!("ag: the server left out the skill file {skipped}"));
+            }
+            let at = match scope {
+                Some(p) => crate::docs::Scope::Project(p),
+                None => crate::docs::Scope::User,
+            };
+            crate::kit::mirror(&mirror, at, &rules, &skills)?;
+        }
+        Ok(lines)
     }
 
     pub fn comments(&self, project: Option<&str>, doc: &str) -> Result<Comments> {
@@ -505,15 +564,19 @@ fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
     })
 }
 
-// A note's parts are plain names, so its path needs no escaping.
-fn notes_path(project: Option<&str>, path: Option<&str>) -> Result<String> {
-    let scope = match project {
+fn scope_path(project: Option<&str>) -> Result<String> {
+    Ok(match project {
         Some(project) => {
             crate::docs::check_part(project)?;
-            format!("/p/{project}/memory")
+            format!("/p/{project}")
         }
-        None => "/u/memory".to_string(),
-    };
+        None => "/u".to_string(),
+    })
+}
+
+// A note's parts are plain names, so its path needs no escaping.
+fn notes_path(project: Option<&str>, path: Option<&str>) -> Result<String> {
+    let scope = format!("{}/memory", scope_path(project)?);
     Ok(match path {
         Some(path) => {
             crate::notes::note_path(path)?;
