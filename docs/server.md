@@ -85,6 +85,8 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 | `ag tasks hand <n> [--to PERSON] [--note N]` | Hand a task to a person, who must be able to write in the project, or to anyone without `--to`. The task is open again, and only that person or their agents may claim it |
 | `ag tasks done <n> [--note N]`, `ag tasks reopen <n> [--note N]` | Finish a task you hold, or open a finished one again |
 
+The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the claimed, open and lately finished tasks, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
+
 A task is reached by its number from any folder. An agent holds only what its own session claimed. A person holds what they claimed and what their agents claimed, so they can take a task back from an agent that stopped.
 
 `ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
