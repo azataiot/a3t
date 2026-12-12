@@ -12,7 +12,7 @@ const MAX_NOTE: u64 = 256 * 1024;
 const MAX_NOTES: usize = 500;
 const MAX_DEPTH: usize = 6;
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     // The note's path inside the memory folder, with `/` between parts.
     pub path: String,
@@ -20,10 +20,11 @@ pub struct Note {
     pub text: String,
 }
 
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Notes {
     pub notes: Vec<Note>,
     // Notes left out, with why: too large, unreadable, or past the limit.
+    #[serde(default)]
     pub skipped: Vec<String>,
 }
 
@@ -51,7 +52,7 @@ fn memory_dir(home: &Home, scope: Scope) -> Result<PathBuf> {
 }
 
 // A note's path: markdown, in folders whose names a doc could have.
-fn note_path(path: &str) -> Result<Vec<&str>> {
+pub(crate) fn note_path(path: &str) -> Result<Vec<&str>> {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() > MAX_DEPTH {
         return Err(Error::invalid(format!(

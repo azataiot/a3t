@@ -126,7 +126,47 @@ impl Server {
         )?;
         Ok(true)
     }
+
+    // The lock that a serving server holds on its data folder, kept inside
+    // `.git` so no history ever holds it. A command that moves files under
+    // a running server, such as `ag server fold`, takes it first and stops
+    // when the server holds it.
+    pub fn take_lock(&self) -> Result<std::fs::File> {
+        if !self.is_initialized() {
+            return Err(Error::not_found(format!(
+                "{} is not an ag server's data folder: run `ag server init` first",
+                self.home.root.display()
+            )));
+        }
+        let path = self.home.root.join(".git").join(LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| Error::io(&path, e))?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(Error::conflict(format!(
+                "an ag server is serving {}: stop it, then run this again",
+                self.home.root.display()
+            ))),
+            Err(std::fs::TryLockError::Error(e)) => Err(Error::io(&path, e)),
+        }
+    }
+
+    // Turns the flat docs that an import brought in into folders, as
+    // `ag docs fold` does in a store, with each move in the history.
+    pub fn fold(&self) -> Result<Vec<String>> {
+        let _lock = self.take_lock()?;
+        let root = self.home.root.clone();
+        crate::docs::fold_with(&self.home, &|message| {
+            history::commit(&root, &history::Author::Server, message).map(|_| ())
+        })
+    }
 }
+
+const LOCK_FILE: &str = "ag-server.lock";
 
 fn restrict_dir(dir: &Path) {
     #[cfg(unix)]

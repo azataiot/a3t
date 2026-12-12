@@ -1,6 +1,7 @@
 // `ag remote`: point this machine at an ag server, and the doc commands
 // that then go to the server instead of the store.
 
+use crate::agents_cmd::MemoryAction;
 use crate::docs_cmd::{
     self, CommentAction, DocsAction, ReviewRequest, comment_lines, doc_project, ended_lines, flag,
     read_input, round_lines, timed_out_lines, written_line,
@@ -259,9 +260,48 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
                 &put.revision,
             )])
         }
-        other => Err(Error::invalid(format!(
-            "`ag docs {}` works on a store, and this machine uses an ag server",
-            docs_cmd::action_name(&other)
-        ))),
+        DocsAction::Check { doc, user, project } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let found = remote.doc(project.as_deref(), &doc)?;
+            docs_cmd::checked(&doc, &found.text)
+        }
+        DocsAction::Fold => Err(Error::invalid(
+            "this machine uses an ag server, which folds its own docs: run `ag server fold` where the server runs",
+        )),
+    }
+}
+
+// `ag memory` on a machine that uses a server: the memory notes the server
+// holds for the person and for this project.
+pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<String>> {
+    match action {
+        MemoryAction::List => {
+            let here = ag_core::Project::find_optional(cwd)?.map(|p| p.name);
+            let mut lines = Vec::new();
+            for project in std::iter::once(None).chain(here.map(Some)) {
+                let found = remote.notes(project.as_deref())?;
+                let label = project.as_deref().unwrap_or("user");
+                let count = found.notes.len();
+                let plural = if count == 1 { "" } else { "s" };
+                lines.push(format!("{label}: {count} note{plural}"));
+                lines.extend(found.notes.iter().map(|n| format!("  {}", n.path)));
+                lines.extend(found.skipped.iter().map(|s| format!("  left out: {s}")));
+            }
+            Ok(lines)
+        }
+        MemoryAction::Read {
+            path,
+            user,
+            project,
+        } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let note = remote.note(project.as_deref(), &path)?;
+            print!("{}", note.text);
+            Ok(Vec::new())
+        }
+        MemoryAction::Show { .. } => Err(Error::invalid(
+            "this machine uses an ag server, which keeps memory as notes, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
+        )),
+        _ => unreachable!("only the served memory actions reach here"),
     }
 }

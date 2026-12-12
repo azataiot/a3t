@@ -112,16 +112,19 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
     Ok(lines)
 }
 
-// How a doc command names the doc's scope again, for the next command.
-pub(crate) fn action_name(action: &DocsAction) -> &'static str {
-    match action {
-        DocsAction::Check { .. } => "check",
-        DocsAction::Fold => "fold",
-        DocsAction::Get { .. } => "get",
-        DocsAction::Put { .. } => "put",
+// The typed questions of a doc's text, read from a store or a server.
+pub(crate) fn checked(doc: &str, text: &str) -> Result<Vec<String>> {
+    let parsed = ag_core::docs::document_questions(text);
+    if !parsed.errors.is_empty() {
+        return Err(ag_core::Error::new(parsed.errors.join("\n")));
     }
+    Ok(vec![format!(
+        "{doc}: {} questions checked",
+        parsed.blocks.len()
+    )])
 }
 
+// How a doc command names the doc's scope again, for the next command.
 pub(crate) fn flag(user: bool, named: Option<&str>) -> String {
     match named {
         _ if user => " --user".to_string(),
@@ -196,14 +199,7 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             let project = doc_project(cwd, user, project.as_deref())?;
             let scope = project.as_deref().map_or(Scope::User, Scope::Project);
             let found = docs::find(home, scope, &doc)?;
-            let parsed = docs::document_questions(&docs::read(&found)?);
-            if !parsed.errors.is_empty() {
-                return Err(ag_core::Error::new(parsed.errors.join("\n")));
-            }
-            Ok(vec![format!(
-                "{doc}: {} questions checked",
-                parsed.blocks.len()
-            )])
+            checked(&doc, &docs::read(&found)?)
         }
         DocsAction::Fold => ag_core::docs::fold(home),
         DocsAction::Get { doc, user, project } => {

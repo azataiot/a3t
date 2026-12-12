@@ -32,6 +32,8 @@ pub enum ServerAction {
         #[arg(long)]
         replace: bool,
     },
+    /// Make each flat doc that an import brought in a folder, as `ag docs fold` does in a store
+    Fold,
     /// People who use this server, each with their own tokens
     Person {
         #[command(subcommand)]
@@ -117,6 +119,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             allow_hosts,
             pages_host,
         } => {
+            let _lock = server.take_lock()?;
             let home = server.home.clone();
             crate::serve::serve(
                 home,
@@ -168,6 +171,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             }
             lines
         }
+        ServerAction::Fold => server.fold()?,
         ServerAction::Person { action } => {
             let db = server.open()?;
             match action {
