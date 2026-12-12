@@ -7,8 +7,13 @@
 // as that agent, so every write records "claude, started by Ana, on dev".
 // An agent session's own token acts as its agent from the first request.
 //
-// Each request is answered with one JSON message. The server does not
-// open event streams, so a GET is refused, as the transport allows.
+// A request is answered with one JSON message, except a tool call that is
+// still running after a second, such as `wait_for_review`, from a client
+// that accepts `text/event-stream`: that answer becomes an event stream
+// that carries progress notifications while the tool runs, keeps a proxy
+// from closing the quiet connection, and ends with the result. The server
+// sends no messages of its own, so a GET is refused, as the transport
+// allows.
 
 use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
@@ -21,11 +26,13 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(super) const PATH: &str = "/mcp";
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -34,6 +41,13 @@ const VERSION_HEADER: &str = "mcp-protocol-version";
 // when it knows it, else in the newest.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_MACHINE: &str = "mcp";
+// A tool call that runs longer than this answers as an event stream, when
+// the client takes one.
+const STREAM_AFTER: Duration = Duration::from_secs(1);
+// How often a streamed call reports progress to a client that asked for it,
+// and how often a quiet stream sends a comment so no proxy closes it.
+const PROGRESS_EVERY: Duration = Duration::from_secs(3);
+const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     router.route(PATH, post(handle).get(no_stream).delete(close))
@@ -43,7 +57,7 @@ async fn no_stream() -> Response {
     (
         StatusCode::METHOD_NOT_ALLOWED,
         [("allow", "POST, DELETE")],
-        "this MCP server answers each request in one message and opens no stream",
+        "this MCP server sends no messages of its own: POST each request, and accept text/event-stream to see a long tool call's progress",
     )
         .into_response()
 }
@@ -211,27 +225,120 @@ async fn handle(
                 .unwrap_or_default()
                 .to_string();
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call(app.clone(), actor, &name, arguments).await {
-                Ok(Ok(value)) => Ok(json!({
-                    "content": [{"type": "text", "text": pretty(&value)}],
-                    "structuredContent": wrap(value),
-                    "isError": false,
-                })),
-                // A tool that ran and failed tells the agent why, so it can
-                // read again or fix its call.
-                Ok(Err(e)) => Ok(json!({
-                    "content": [{"type": "text", "text": crate::serve::shown(&app.home, &e.to_string())}],
-                    "isError": true,
-                })),
-                Err(Unknown(message)) => Err((-32602, message)),
-            }
+            let token = params.pointer("/_meta/progressToken").cloned();
+            let work = app.clone();
+            let mut running =
+                tokio::spawn(async move { call(work, actor, &name, arguments).await });
+            let joined = if takes_stream(&headers) {
+                match tokio::time::timeout(STREAM_AFTER, &mut running).await {
+                    Ok(joined) => joined,
+                    Err(_still_running) => return stream(app, id, running, token),
+                }
+            } else {
+                running.await
+            };
+            tool_answer(&app, joined)
         }
         _ => Err((-32601, format!("no method {method}"))),
     };
-    match result {
-        Ok(value) => answer(StatusCode::OK, rpc_result(&id, value)),
-        Err((code, message)) => answer(StatusCode::OK, rpc_error(&id, code, message)),
+    answer(StatusCode::OK, reply(&id, result))
+}
+
+type Running = tokio::task::JoinHandle<Result<ag_core::Result<Value>, Unknown>>;
+
+// Whether the client takes an event stream as the answer to a POST.
+fn takes_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("accept")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|kind| {
+            kind.split(';')
+                .next()
+                .is_some_and(|k| k.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+// The result of a tool call, or the JSON-RPC error of a call that named no
+// tool or failed to run.
+fn tool_answer(
+    app: &App,
+    joined: Result<Result<ag_core::Result<Value>, Unknown>, tokio::task::JoinError>,
+) -> Result<Value, (i64, String)> {
+    match joined {
+        Ok(Ok(Ok(value))) => Ok(json!({
+            "content": [{"type": "text", "text": pretty(&value)}],
+            "structuredContent": wrap(value),
+            "isError": false,
+        })),
+        // A tool that ran and failed tells the agent why, so it can
+        // read again or fix its call.
+        Ok(Ok(Err(e))) => Ok(json!({
+            "content": [{"type": "text", "text": crate::serve::shown(&app.home, &e.to_string())}],
+            "isError": true,
+        })),
+        Ok(Err(Unknown(message))) => Err((-32602, message)),
+        Err(e) => Err((-32603, e.to_string())),
     }
+}
+
+fn reply(id: &Value, answer: Result<Value, (i64, String)>) -> Value {
+    match answer {
+        Ok(value) => rpc_result(id, value),
+        Err((code, message)) => rpc_error(id, code, message),
+    }
+}
+
+// Answers a tool call that is still running as an event stream: progress
+// for a client that sent a progress token, then the result. A client that
+// goes away stops the call.
+fn stream(app: Arc<App>, id: Value, mut running: Running, token: Option<Value>) -> Response {
+    let (send, receive) = tokio::sync::mpsc::channel::<Event>(4);
+    tokio::spawn(async move {
+        let started = tokio::time::Instant::now();
+        let mut ticks = tokio::time::interval_at(started + PROGRESS_EVERY, PROGRESS_EVERY);
+        let mut progress = 0u64;
+        loop {
+            tokio::select! {
+                joined = &mut running => {
+                    let message = reply(&id, tool_answer(&app, joined));
+                    let _ = send.send(Event::default().data(message.to_string())).await;
+                    break;
+                }
+                _ = ticks.tick() => {
+                    if send.is_closed() {
+                        running.abort();
+                        break;
+                    }
+                    let Some(token) = &token else { continue };
+                    progress += 1;
+                    let note = json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/progress",
+                        "params": {
+                            "progressToken": token,
+                            "progress": progress,
+                            "message": format!("still running after {}s", started.elapsed().as_secs()),
+                        },
+                    });
+                    if send.send(Event::default().data(note.to_string())).await.is_err() {
+                        running.abort();
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let events = futures_util::stream::unfold(receive, |mut receive| async move {
+        receive
+            .recv()
+            .await
+            .map(|event| (Ok::<_, std::convert::Infallible>(event), receive))
+    });
+    Sse::new(events)
+        .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
+        .into_response()
 }
 
 // The actor of a request after `initialize`. A person's request that names

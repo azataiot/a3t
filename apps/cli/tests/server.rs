@@ -1288,3 +1288,110 @@ fn a_project_that_names_people_is_closed_to_the_others() {
     assert!(revoked.contains("team names no one now"), "{revoked}");
     assert_eq!(get("/api/v1/p/team/docs", &ana).status().as_u16(), 200);
 }
+
+#[test]
+fn a_long_tool_call_streams_its_progress_over_mcp() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = format!("Bearer {}", added.lines().nth(1).unwrap());
+    let doc = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "---\ntitle: Plan\n---\n\nShip it.\n").unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let post = |accept: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Authorization", &person)
+            .header("Content-Type", "application/json")
+            .header("Accept", accept)
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap()
+    };
+    let both = "application/json, text/event-stream";
+    let wait = |id: u64, seconds: u64, token: Option<&str>| {
+        let mut params = serde_json::json!({"name": "wait_for_review",
+            "arguments": {"project": "demo", "doc": "plan", "wait": seconds}});
+        if let Some(token) = token {
+            params["_meta"] = serde_json::json!({"progressToken": token});
+        }
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params})
+    };
+    let kind = |response: &ureq::http::Response<ureq::Body>| {
+        response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+
+    // A quick call stays one JSON message, even for a client that takes a stream.
+    let mut quick = post(
+        both,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "whoami", "arguments": {}}}),
+    );
+    assert!(kind(&quick).starts_with("application/json"));
+    assert_eq!(json(&mut quick)["id"], 1);
+
+    // A wait that runs on becomes a stream: progress, then the result.
+    let mut streamed = post(both, wait(2, 5, Some("w-1")));
+    assert_eq!(streamed.status().as_u16(), 200);
+    assert!(kind(&streamed).starts_with("text/event-stream"));
+    let body = streamed.body_mut().read_to_string().unwrap();
+    let messages: Vec<serde_json::Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| serde_json::from_str(data.trim()).unwrap())
+        .collect();
+    let (last, notes) = messages.split_last().unwrap();
+    assert!(!notes.is_empty(), "{body}");
+    for (n, note) in notes.iter().enumerate() {
+        assert_eq!(note["method"], "notifications/progress");
+        assert_eq!(note["params"]["progressToken"], "w-1");
+        assert_eq!(note["params"]["progress"], n as u64 + 1);
+    }
+    assert_eq!(last["id"], 2);
+    assert_eq!(last["result"]["structuredContent"]["state"], "waiting");
+
+    // Without a token the stream carries only the result.
+    let mut quiet = post(both, wait(3, 4, None));
+    let body = quiet.body_mut().read_to_string().unwrap();
+    let data: Vec<&str> = body.lines().filter(|l| l.starts_with("data:")).collect();
+    assert_eq!(data.len(), 1, "{body}");
+    assert!(data[0].contains("\"id\":3"), "{body}");
+
+    // A client that takes only JSON waits for one message.
+    let mut plain = post("application/json", wait(4, 2, Some("w-2")));
+    assert!(kind(&plain).starts_with("application/json"));
+    assert_eq!(
+        json(&mut plain)["result"]["structuredContent"]["state"],
+        "waiting"
+    );
+
+    let refused = http
+        .run(
+            ureq::http::Request::builder()
+                .method("GET")
+                .uri(&mcp)
+                .header("Authorization", &person)
+                .header("Accept", "text/event-stream")
+                .body(String::new())
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 405);
+}
